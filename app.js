@@ -1,1124 +1,1034 @@
-import {
-  STAGES,
-  ROLE_OPTIONS,
-  MOD_TYPE_OPTIONS,
-  PATTERN_OPTIONS,
-} from './data.js';
+import { MVP_LESSONS, WORLDS, MASTERY_LABELS } from './data.js';
 
-const STORAGE_KEY = 'english_grammar_quest_progress_v1';
-
-/* ======================== 状态管理 ======================== */
-const state = {
-  stageIdx: 0,
-  view: 'practice', // 'lesson' | 'practice' | 'summary'
-  questionIdx: 0,
-  // 当前题目的交互状态
-  qState: null,
-  // 折叠面板开关
-  openRuleHint: false,
-  openVocab: false,
-  // 当轮答题记录 { [qId]: boolean }
-  roundResults: {},
-  // 持久化进度
-  progress: loadProgress(),
-};
-
-function loadProgress() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        currentStageIdx: parsed.currentStageIdx ?? 0,
-        stages: parsed.stages ?? {},
-      };
-    }
-  } catch {
-    // 忽略损坏的存储
-  }
-  return { currentStageIdx: 0, stages: {} };
-}
-
-function saveProgress() {
-  try {
-    state.progress.currentStageIdx = state.stageIdx;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.progress));
-  } catch {
-    // 忽略隐私模式配额错误
-  }
-}
+const STORAGE_KEY = 'zero_base_grammar_v2';
 
 /* ======================== 工具函数 ======================== */
-function tokenizeSentence(sentence) {
-  // 按空格拆成词，并剥离末尾标点以便单独渲染
-  return sentence.split(/\s+/).map((raw, idx) => {
-    const match = raw.match(/^([^.,!?;:]*)([.,!?;:]*)$/);
-    return {
-      idx,
-      word: match ? match[1] : raw,
-      punct: match ? match[2] : '',
-      norm: (match ? match[1] : raw).toLowerCase(),
-    };
-  });
-}
-
-function arraysEqualAsSets(a, b) {
-  const sa = [...new Set(a)].sort((x, y) => x - y);
-  const sb = [...new Set(b)].sort((x, y) => x - y);
-  return sa.length === sb.length && sa.every((v, i) => v === sb[i]);
-}
-
-function wordListToIndices(tokens, expectedWords) {
-  // 按顺序匹配目标词组，避免重复词（如 the）误标
-  const normExpected = expectedWords.map((w) => w.toLowerCase());
-  const used = new Set();
-  for (let start = 0; start <= tokens.length - normExpected.length; start++) {
-    let ok = true;
-    for (let k = 0; k < normExpected.length; k++) {
-      if (tokens[start + k].norm !== normExpected[k]) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) {
-      for (let k = 0; k < normExpected.length; k++) {
-        used.add(start + k);
-      }
-      return [...used];
-    }
-  }
-  // 回退：非连续匹配（如特殊句）
-  const remaining = [...normExpected];
-  tokens.forEach((tok) => {
-    const pos = remaining.indexOf(tok.norm);
-    if (pos !== -1) {
-      used.add(tok.idx);
-      remaining.splice(pos, 1);
-    }
-  });
-  return [...used];
-}
-
-function escapeHtml(str) {
-  return String(str)
+function esc(str) {
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
 
-function createInitialQState(stage, q) {
-  if (stage.mode === 'sentence-check') {
-    return {
-      step: 1, // 1=判断成句, 2=双色涂色找主干
-      completeChoice: null, // true | false | null
-      step1Checked: false,
-      step1Correct: false,
-      brush: 'subj', // 'subj' | 'pred'
-      marks: {}, // { [tokenIdx]: 'subj' | 'pred' }
-      submitted: false,
-      isCorrect: false,
-    };
-  }
-  if (stage.mode === 'single-choice') {
-    return {
-      selected: null,
-      submitted: false,
-      isCorrect: false,
-    };
-  }
-  if (stage.mode === 'component-mod') {
-    return {
-      chunkRoles: q.chunks.map(() => ''),
-      modTarget: '',
-      submitted: false,
-      isCorrect: false,
-    };
-  }
-  if (stage.mode === 'full-analysis') {
-    return {
-      step: 1, // 1=主干涂色+句型, 2=修饰语类型与对象
-      brush: 'subj',
-      marks: {},
-      pattern: null,
-      step1Checked: false,
-      step1Correct: false,
-      modSelections: q.modifiers.map(() => ({ type: '', target: '' })),
-      submitted: false,
-      isCorrect: false,
-    };
-  }
-  return {};
+function normalizeAnswer(str) {
+  return String(str || '')
+    .trim()
+    .replace(/[.!?。！？]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/’/g, "'")
+    .toLowerCase();
 }
 
-function getCurrentStage() {
-  return STAGES[state.stageIdx];
+function speakEnglish(text) {
+  try {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    u.rate = 0.88;
+    window.speechSynthesis.speak(u);
+  } catch {
+    // 浏览器不支持时静默降级
+  }
 }
 
-function getCurrentQuestion() {
-  const stage = getCurrentStage();
-  return stage.questions[state.questionIdx];
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/* ======================== DOM 初始化 ======================== */
-const els = {
-  stageNav: document.getElementById('stage-nav'),
-  mainContent: document.getElementById('main-content'),
-  completedCount: document.getElementById('completed-count'),
-  masteryCard: document.getElementById('mastery-card'),
-  masteryTitle: document.getElementById('mastery-title'),
-  masteryDesc: document.getElementById('mastery-desc'),
-  masteryBarFill: document.getElementById('mastery-bar-fill'),
-  masteryMeta: document.getElementById('mastery-meta'),
-  menuToggle: document.getElementById('menu-toggle'),
-  sidebar: document.getElementById('sidebar'),
-  sidebarBackdrop: document.getElementById('sidebar-backdrop'),
-  resetProgressBtn: document.getElementById('reset-progress-btn'),
-  brandHome: document.getElementById('brand-home'),
+function speakIconSvg() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`;
+}
+
+/* ======================== 状态管理 ======================== */
+function defaultProgress() {
+  return {
+    xp: 0,
+    studyDays: [],
+    lastLessonId: 'mvp-1',
+    lessons: {}, // { [id]: { mastery: 0..4, bestScore: number, completedCount: number } }
+    mistakes: [], // [{ lessonId, exerciseId, errorType, zhHint, answerText }]
+    badges: [],
+    completedSentences: [], // [{ en, zh }]
+  };
+}
+
+function loadProgress() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultProgress();
+    return { ...defaultProgress(), ...JSON.parse(raw) };
+  } catch {
+    return defaultProgress();
+  }
+}
+
+const state = {
+  tab: 'home', // 'home' | 'map' | 'mistakes' | 'profile' | 'lesson'
+  progress: loadProgress(),
+  // 单关学习态
+  activeLessonId: null,
+  isMistakeMode: false,
+  mistakeQueue: [],
+  step: 'scene', // 'scene' | 'bridge' | 'practice' | 'summary'
+  exIdx: 0,
+  exState: null,
+  roundCorrect: 0,
+  roundFirstTryCorrect: 0,
+  roundXp: 0,
 };
 
-function closeMobileSidebar() {
-  els.sidebar.classList.remove('open');
-  els.sidebarBackdrop.classList.remove('open');
+function saveProgress() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.progress));
+  } catch {
+    // 忽略隐私模式
+  }
 }
 
-function selectStage(idx, view = 'practice') {
-  state.stageIdx = idx;
-  state.view = view;
-  state.questionIdx = 0;
-  state.roundResults = {};
-  state.openRuleHint = false;
-  state.openVocab = false;
-  const stage = getCurrentStage();
-  state.qState = createInitialQState(stage, stage.questions[0]);
+function recordStudyDay() {
+  const t = todayStr();
+  if (!state.progress.studyDays.includes(t)) {
+    state.progress.studyDays.push(t);
+  }
+}
+
+function addXp(amount) {
+  state.progress.xp += amount;
+  state.roundXp += amount;
+  recordStudyDay();
   saveProgress();
-  closeMobileSidebar();
-  renderAll();
+  updateTopbar();
+}
+
+function findLesson(id) {
+  return MVP_LESSONS.find((l) => l.id === id) || MVP_LESSONS[0];
+}
+
+function getExercisePool() {
+  if (state.isMistakeMode) return state.mistakeQueue;
+  return findLesson(state.activeLessonId).exercises;
+}
+
+function newExState(ex) {
+  return {
+    attempts: 0, // 0=未答, 1=错1次(给提示), 2=错2次(重新讲解)
+    status: 'idle', // 'idle' | 'ok' | 'hint' | 'teach'
+    selected: null,
+    inputVal: '',
+    // order 题用索引管理，避免重复词冲突
+    pickedIndices: [],
+    diagChecks: [],
+  };
+}
+
+function addMistake(lessonId, ex) {
+  const exists = state.progress.mistakes.some((m) => m.exerciseId === ex.id);
+  if (!exists) {
+    const answerText = Array.isArray(ex.answer)
+      ? ex.answer.join(' ')
+      : (ex.answer || (ex.accepted ? ex.accepted[0] : ''));
+    state.progress.mistakes.push({
+      lessonId,
+      exerciseId: ex.id,
+      errorType: ex.errorType || '结构理解错误',
+      prompt: ex.prompt,
+      zhHint: ex.zhHint || '',
+      answerText,
+      addedAt: todayStr(),
+    });
+    saveProgress();
+    updateTopbar();
+  }
+}
+
+function removeMistake(exId) {
+  const before = state.progress.mistakes.length;
+  state.progress.mistakes = state.progress.mistakes.filter((m) => m.exerciseId !== exId);
+  if (state.progress.mistakes.length !== before) {
+    saveProgress();
+    updateTopbar();
+  }
+}
+
+/* ======================== DOM 引用 ======================== */
+const mainEl = document.getElementById('main-content');
+const xpValEl = document.getElementById('xp-value');
+const mistakeBadgeEl = document.getElementById('mistake-badge');
+
+function updateTopbar() {
+  xpValEl.textContent = String(state.progress.xp);
+  const mc = state.progress.mistakes.length;
+  mistakeBadgeEl.textContent = String(mc);
+  mistakeBadgeEl.hidden = mc === 0;
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === state.tab);
+  });
+  mainEl.classList.toggle('lesson-mode', state.tab === 'lesson');
+}
+
+/* ======================== 启动关卡 ======================== */
+function startLesson(lessonId) {
+  state.tab = 'lesson';
+  state.activeLessonId = lessonId;
+  state.isMistakeMode = false;
+  state.step = 'scene';
+  state.exIdx = 0;
+  state.roundCorrect = 0;
+  state.roundFirstTryCorrect = 0;
+  state.roundXp = 0;
+  const lesson = findLesson(lessonId);
+  state.exState = newExState(lesson.exercises[0]);
+  state.progress.lastLessonId = lessonId;
+  recordStudyDay();
+  saveProgress();
+  render();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-/* ======================== 侧边栏与总览渲染 ======================== */
-function renderSidebar() {
-  let doneCount = 0;
-  let totalBestPct = 0;
+function startMistakePractice() {
+  const queue = [];
+  for (const m of state.progress.mistakes) {
+    const lesson = MVP_LESSONS.find((l) => l.id === m.lessonId);
+    const ex = lesson?.exercises.find((e) => e.id === m.exerciseId);
+    if (ex) queue.push({ ...ex, _lessonId: m.lessonId });
+  }
+  if (!queue.length) return;
+  state.tab = 'lesson';
+  state.isMistakeMode = true;
+  state.mistakeQueue = queue;
+  state.activeLessonId = queue[0]._lessonId;
+  state.step = 'practice';
+  state.exIdx = 0;
+  state.roundCorrect = 0;
+  state.roundFirstTryCorrect = 0;
+  state.roundXp = 0;
+  state.exState = newExState(queue[0]);
+  render();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
 
-  const html = STAGES.map((st, idx) => {
-    const rec = state.progress.stages[st.id];
-    const isDone = Boolean(rec && rec.completed);
-    if (isDone) {
-      doneCount++;
-      totalBestPct += rec.bestPct ?? 100;
-    }
-    const active = idx === state.stageIdx ? 'active' : '';
-    const statusHtml = isDone
-      ? `<span class="stage-status-dot done" title="已通关，最高正确率 ${rec.bestPct}%">✓</span>`
-      : `<span class="stage-status-dot pending">${st.questions.length}题</span>`;
+/* ======================== 视图 1：今日学习 ======================== */
+function renderHome() {
+  const nextLesson = MVP_LESSONS.find((l) => {
+    const rec = state.progress.lessons[l.id];
+    return !rec || rec.mastery < 3;
+  }) || findLesson(state.progress.lastLessonId);
+
+  const masteredCount = MVP_LESSONS.filter((l) => (state.progress.lessons[l.id]?.mastery ?? 0) >= 3).length;
+  const totalPct = Math.round((masteredCount / MVP_LESSONS.length) * 100);
+  const isReturning = state.progress.xp > 0;
+  const greeting = isReturning
+    ? `欢迎回来！上次停在「${nextLesson.title}」，今天花 ${nextLesson.estMinutes} 分钟轻松推进吧。`
+    : '不用背语法术语！每关先看生活场景 + 中文桥接，再做 6 道小练习。';
+
+  const mvpRowsHtml = MVP_LESSONS.map((l) => {
+    const rec = state.progress.lessons[l.id];
+    const mIdx = rec ? rec.mastery : 0;
+    const mInfo = MASTERY_LABELS[mIdx];
     return `
-      <button class="stage-nav-item ${active}" data-stage-idx="${idx}">
-        <span class="stage-nav-left">
-          <span class="stage-code">${st.code}</span>
-          <span class="stage-name">${escapeHtml(st.shortTitle)}</span>
-        </span>
-        ${statusHtml}
-      </button>
+      <div class="mvp-row">
+        <div class="mvp-row-left">
+          <div class="mvp-num">${l.num}</div>
+          <div>
+            <div class="mvp-row-title">${esc(l.title)}</div>
+            <div class="mvp-row-desc">${esc(l.subtitle)}</div>
+          </div>
+        </div>
+        <div class="mvp-row-right">
+          <span class="mastery-pill ${mInfo.cls}">${mInfo.label}</span>
+          <button type="button" class="btn btn-secondary" data-start-lesson="${l.id}">
+            ${mIdx > 0 ? '再练一次' : '开始学习'}
+          </button>
+        </div>
+      </div>
     `;
   }).join('');
 
-  els.stageNav.innerHTML = html;
-  els.stageNav.querySelectorAll('.stage-nav-item').forEach((btn) => {
+  mainEl.innerHTML = `
+    <div class="welcome-banner">
+      <h1 class="welcome-title">${isReturning ? '今天继续加油 👋' : '零基础英语语法闯关中心'}</h1>
+      <p class="welcome-sub">${esc(greeting)}</p>
+    </div>
+
+    <section class="hero-card">
+      <div>
+        <div class="hero-kicker">今日目标 · MVP 第 ${nextLesson.num} 关</div>
+        <h2 class="hero-title">${esc(nextLesson.title)}</h2>
+        <p class="hero-desc">${esc(nextLesson.scene.goal)}</p>
+        <div class="hero-progress-wrap">
+          <div class="progress-track"><div class="progress-fill" style="width:${totalPct}%"></div></div>
+          <div class="hero-progress-text">第一阶段进度：已掌握 ${masteredCount} / ${MVP_LESSONS.length} 关（${totalPct}%）</div>
+        </div>
+      </div>
+      <div class="hero-cta-box">
+        <button type="button" class="btn btn-primary" id="hero-start-btn" style="padding:12px 26px;font-size:15.5px;">
+          ${isReturning ? '继续今天的学习 →' : '开始第一关 →'}
+        </button>
+        <span class="hero-time">预计 ${nextLesson.estMinutes} 分钟 · 6 道递进小题</span>
+      </div>
+    </section>
+
+    <section class="quick-grid">
+      <button type="button" class="quick-card" data-goto-tab="map">
+        <span class="quick-icon">🗺️</span>
+        <div class="quick-title">8 大世界地图</div>
+        <div class="quick-meta">40 关完整语法路线</div>
+      </button>
+      <button type="button" class="quick-card" data-goto-tab="mistakes">
+        <span class="quick-icon">🔁</span>
+        <div class="quick-title">错题复习本</div>
+        <div class="quick-meta">${state.progress.mistakes.length} 道待巩固题目</div>
+      </button>
+      <button type="button" class="quick-card" id="quick-review-btn">
+        <span class="quick-icon">🔊</span>
+        <div class="quick-title">句子跟读清单</div>
+        <div class="quick-meta">已学会 ${state.progress.completedSentences.length} 句表达</div>
+      </button>
+      <button type="button" class="quick-card" data-goto-tab="profile">
+        <span class="quick-icon">🏅</span>
+        <div class="quick-title">成长档案</div>
+        <div class="quick-meta">已获 ${state.progress.badges.length} / ${MVP_LESSONS.length} 枚徽章</div>
+      </button>
+    </section>
+
+    <div class="section-head">
+      <h2 class="section-title">第一阶段 · 5 个核心入门关（已开放）</h2>
+      <span class="section-sub">打通“会说简单句”的最后一道坎</span>
+    </div>
+    <div class="mvp-list">${mvpRowsHtml}</div>
+  `;
+
+  document.getElementById('hero-start-btn')?.addEventListener('click', () => startLesson(nextLesson.id));
+  document.getElementById('quick-review-btn')?.addEventListener('click', () => {
+    state.tab = 'profile';
+    render();
+  });
+  mainEl.querySelectorAll('[data-start-lesson]').forEach((btn) => {
+    btn.addEventListener('click', () => startLesson(btn.dataset.startLesson));
+  });
+  mainEl.querySelectorAll('[data-goto-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const idx = Number(btn.dataset.stageIdx);
-      selectStage(idx, 'practice');
+      state.tab = btn.dataset.gotoTab;
+      render();
     });
   });
+}
 
-  els.completedCount.textContent = String(doneCount);
-  const pct = Math.round((doneCount / STAGES.length) * 100);
-  const avgPct = doneCount > 0 ? Math.round(totalBestPct / doneCount) : null;
-  els.masteryBarFill.style.width = `${pct}%`;
-  els.masteryMeta.textContent = `当前进度 ${pct}% · 平均正确率 ${avgPct === null ? '—' : `${avgPct}%`}`;
+/* ======================== 视图 2：闯关地图 ======================== */
+function renderMap() {
+  const worldsHtml = WORLDS.map((w) => {
+    const hasLive = w.levels.some((lv) => Boolean(lv.lessonId));
+    const levelsHtml = w.levels.map((lv) => {
+      if (lv.lessonId) {
+        const rec = state.progress.lessons[lv.lessonId];
+        const mInfo = MASTERY_LABELS[rec ? rec.mastery : 0];
+        return `
+          <button type="button" class="level-chip unlocked" data-start-lesson="${lv.lessonId}">
+            <span class="level-chip-left">
+              <span class="level-idx">${lv.num}</span>
+              <span class="level-name">${esc(lv.name)}</span>
+            </span>
+            <span class="mastery-pill ${mInfo.cls}" style="font-size:11px;padding:1px 7px;">${mInfo.label}</span>
+          </button>
+        `;
+      }
+      return `
+        <div class="level-chip">
+          <span class="level-chip-left">
+            <span class="level-idx">${lv.num}</span>
+            <span class="level-name">${esc(lv.name)}</span>
+          </span>
+          <span class="level-struct">${esc(lv.struct)} · 规划中</span>
+        </div>
+      `;
+    }).join('');
 
-  if (doneCount === STAGES.length) {
-    els.masteryCard.classList.add('all-done');
-    els.masteryTitle.textContent = '🎉 全部 6 关已通关';
-    els.masteryDesc.textContent = '你已经走完成句判断、五大句型到综合长难句拆解的全部训练，随时可以重刷巩固。';
-  } else {
-    els.masteryCard.classList.remove('all-done');
-    els.masteryTitle.textContent = `已完成 ${doneCount} / 6 关`;
-    els.masteryDesc.textContent = '按顺序完成成句判断、五大句型与修饰拆解，全部记录自动保存在本地浏览器。';
+    return `
+      <div class="world-card ${hasLive ? 'active-world' : ''}">
+        <div class="world-header">
+          <div>
+            <div class="world-code">${esc(w.code)}</div>
+            <h3 class="world-title">${esc(w.title)}</h3>
+            <p class="world-goal">${esc(w.goal)}</p>
+          </div>
+          <span class="world-tag ${hasLive ? 'live' : ''}">${hasLive ? 'MVP 已开放' : '后续扩展'}</span>
+        </div>
+        <div class="level-list">${levelsHtml}</div>
+      </div>
+    `;
+  }).join('');
+
+  mainEl.innerHTML = `
+    <div class="welcome-banner">
+      <h1 class="welcome-title">英语语法冒险地图</h1>
+      <p class="welcome-sub">8 大世界 · 40 个核心关卡，先通关高亮开放的 5 个入门核心关，再逐步解锁完整体系。</p>
+    </div>
+    <div class="world-grid">${worldsHtml}</div>
+  `;
+
+  mainEl.querySelectorAll('[data-start-lesson]').forEach((btn) => {
+    btn.addEventListener('click', () => startLesson(btn.dataset.startLesson));
+  });
+}
+
+/* ======================== 视图 3：错题复习本 ======================== */
+function renderMistakes() {
+  const list = state.progress.mistakes;
+  if (!list.length) {
+    mainEl.innerHTML = `
+      <div class="welcome-banner">
+        <h1 class="welcome-title">错题复习本</h1>
+        <p class="welcome-sub">做题过程中遇到答错两次的题目会自动收在这里，答对一次即可移出。</p>
+      </div>
+      <div class="empty-state">
+        <div class="empty-emoji">✨</div>
+        <h3 style="margin:0 0 6px;color:var(--text-main);">太棒了，目前没有待巩固的错题</h3>
+        <p style="margin:0 0 18px;font-size:14px;">继续挑战新关卡，或者去成长档案听读已经学会的句子。</p>
+        <button type="button" class="btn btn-primary" id="empty-go-home">返回今日学习</button>
+      </div>
+    `;
+    document.getElementById('empty-go-home')?.addEventListener('click', () => {
+      state.tab = 'home';
+      render();
+    });
+    return;
   }
-}
 
-/* ======================== 通用组件 ======================== */
-function renderHeaderBar(stage, view) {
-  const backLabel = view === 'lesson' ? '进入本关练习 →' : '← 返回原理讲解';
-  return `
-    <button class="back-link" id="toggle-lesson-btn">${backLabel}</button>
-    <div class="stage-header">
-      <div class="stage-kicker">${stage.code} · ${escapeHtml(stage.shortTitle)}</div>
-      <h1 class="stage-title">${escapeHtml(stage.title)}</h1>
-      <p class="stage-subtitle">${escapeHtml(stage.subtitle)}</p>
-    </div>
-  `;
-}
-
-function renderProgressHeader(stage) {
-  const total = stage.questions.length;
-  const cur = state.questionIdx + 1;
-  const pct = Math.round((cur / total) * 100);
-  return `
-    <div class="quiz-progress-wrap">
-      <div class="quiz-progress-bar">
-        <div class="quiz-progress-fill" style="width:${pct}%"></div>
+  const cardsHtml = list.map((m) => `
+    <div class="mistake-card">
+      <div class="mistake-head">
+        <span class="err-type-tag">${esc(m.errorType)}</span>
+        <span style="font-size:12px;color:var(--text-muted);">记录于 ${esc(m.addedAt)}</span>
       </div>
-      <div class="quiz-progress-row">
-        <span class="quiz-mode-label">${escapeHtml(stage.shortTitle)}练习</span>
-        <span>第 ${cur} / ${total} 题</span>
-      </div>
-    </div>
-  `;
-}
-
-function renderAccordions(q) {
-  const vocabHtml = (q.vocab || []).map((v) => `
-    <div class="vocab-chip">
-      <span class="vocab-word">${escapeHtml(v.word)}</span>
-      <span class="vocab-pos">${escapeHtml(v.pos)}</span>
-      <span class="vocab-zh">${escapeHtml(v.zh)}</span>
+      <div style="font-weight:600;margin-bottom:4px;">${esc(m.prompt)}</div>
+      <div style="font-size:13.5px;color:var(--text-secondary);margin-bottom:6px;">中文提示：${esc(m.zhHint)}</div>
+      <div style="font-size:13.5px;color:var(--accent);font-family:var(--font-serif);">参考答案：${esc(m.answerText)}</div>
     </div>
   `).join('');
 
-  return `
-    <div class="accordion-group">
-      <div class="accordion-item ${state.openRuleHint ? 'open' : ''}" id="acc-rule">
-        <button class="accordion-trigger" type="button" data-acc="rule">
-          <span>规则提示</span>
-          <span class="accordion-chevron">⌄</span>
-        </button>
-        <div class="accordion-body">${escapeHtml(q.ruleHint || '先抓主干核心，再看其余附加修饰。')}</div>
+  mainEl.innerHTML = `
+    <div class="welcome-banner" style="display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+      <div>
+        <h1 class="welcome-title">错题复习本</h1>
+        <p class="welcome-sub">共 ${list.length} 道待巩固题，已自动按错因归类。答对一次自动毕业！</p>
       </div>
-      <div class="accordion-item ${state.openVocab ? 'open' : ''}" id="acc-vocab">
-        <button class="accordion-trigger" type="button" data-acc="vocab">
-          <span>词义与生词（${(q.vocab || []).length}）</span>
-          <span class="accordion-chevron">⌄</span>
-        </button>
-        <div class="accordion-body">
-          <div class="vocab-grid">${vocabHtml || '<span>本题无生词提示。</span>'}</div>
+      <button type="button" class="btn btn-primary" id="start-mistake-drill">开始专项复习（${list.length} 题）→</button>
+    </div>
+    ${cardsHtml}
+  `;
+
+  document.getElementById('start-mistake-drill')?.addEventListener('click', startMistakePractice);
+}
+
+/* ======================== 视图 4：成长档案 ======================== */
+function renderProfile() {
+  const mastered = MVP_LESSONS.filter((l) => (state.progress.lessons[l.id]?.mastery ?? 0) >= 3).length;
+  const badgesHtml = MVP_LESSONS.map((l) => {
+    const unlocked = state.progress.badges.includes(l.badge.id);
+    return `
+      <div class="badge-card ${unlocked ? '' : 'locked'}">
+        <div class="badge-emoji">${l.badge.emoji}</div>
+        <div class="badge-name">${esc(l.badge.name)}</div>
+        <div class="badge-desc">${esc(l.badge.desc)}</div>
+      </div>
+    `;
+  }).join('');
+
+  const sentences = state.progress.completedSentences;
+  const sentHtml = sentences.length
+    ? sentences.map((s) => `
+      <div class="takeaway-item">
+        <div>
+          <div style="font-family:var(--font-serif);font-size:17px;font-weight:600;">${esc(s.en)}</div>
+          <div style="font-size:13px;color:var(--text-secondary);">${esc(s.zh)}</div>
+        </div>
+        <button type="button" class="speak-btn" data-speak="${esc(s.en)}" title="点击跟读">${speakIconSvg()}</button>
+      </div>
+    `).join('')
+    : `<div class="empty-state" style="padding:24px;"><p style="margin:0;">完成任意一关后，你学会的英语句子就会收藏在这里，随时点击小喇叭复习。</p></div>`;
+
+  mainEl.innerHTML = `
+    <div class="welcome-banner">
+      <h1 class="welcome-title">我的英语成长档案</h1>
+      <p class="welcome-sub">不惩罚断签，只记录你真正学会的每一句英语。</p>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-num">${mastered}</div>
+        <div class="stat-label">已掌握关卡</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num">${sentences.length}</div>
+        <div class="stat-label">已学会句子</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num">${state.progress.studyDays.length}</div>
+        <div class="stat-label">已学习天数</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num">${state.progress.xp}</div>
+        <div class="stat-label">累计经验 XP</div>
+      </div>
+    </div>
+
+    <div class="section-head">
+      <h2 class="section-title">能力徽章墙</h2>
+      <span class="section-sub">已点亮 ${state.progress.badges.length} / ${MVP_LESSONS.length} 枚</span>
+    </div>
+    <div class="badge-grid">${badgesHtml}</div>
+
+    <div class="section-head">
+      <h2 class="section-title">我已经能说出的句子</h2>
+      <span class="section-sub">点击小喇叭听发音跟读</span>
+    </div>
+    <div class="takeaway-list">${sentHtml}</div>
+  `;
+
+  bindSpeakButtons();
+}
+
+function bindSpeakButtons() {
+  mainEl.querySelectorAll('[data-speak]').forEach((btn) => {
+    btn.addEventListener('click', () => speakEnglish(btn.dataset.speak));
+  });
+}
+
+/* ======================== 单关教学引擎 ======================== */
+function renderLessonHeader(lesson) {
+  if (state.isMistakeMode) {
+    return `
+      <div class="lesson-topbar">
+        <button type="button" class="btn-ghost" id="exit-lesson-btn">← 返回错题本</button>
+        <div class="stage-dots">
+          <span class="stage-dot-pill active">错题专项巩固</span>
         </div>
       </div>
+    `;
+  }
+  const steps = [
+    { key: 'scene', label: '1 场景' },
+    { key: 'bridge', label: '2 中文桥接' },
+    { key: 'practice', label: '3 练习' },
+    { key: 'summary', label: '4 成果' },
+  ];
+  const order = ['scene', 'bridge', 'practice', 'summary'];
+  const curIdx = order.indexOf(state.step);
+  const pills = steps.map((s, idx) => {
+    const cls = idx === curIdx ? 'active' : (idx < curIdx ? 'done' : '');
+    return `<span class="stage-dot-pill ${cls}">${s.label}</span>`;
+  }).join('');
+
+  return `
+    <div class="lesson-topbar">
+      <button type="button" class="btn-ghost" id="exit-lesson-btn">← 返回首页</button>
+      <div class="stage-dots">${pills}</div>
     </div>
   `;
 }
 
-function bindAccordions() {
-  els.mainContent.querySelectorAll('.accordion-trigger').forEach((btn) => {
+function renderSceneStep(lesson) {
+  const exHtml = lesson.scene.examples.map((e) => `
+    <div class="scene-example-item">
+      <div>
+        <div class="ex-en">${esc(e.en)}</div>
+        <div class="ex-zh">${esc(e.zh)}</div>
+      </div>
+      <button type="button" class="speak-btn" data-speak="${esc(e.en)}" title="朗读">${speakIconSvg()}</button>
+    </div>
+  `).join('');
+
+  const vocabHtml = lesson.scene.vocab.map((v) => `
+    <div class="vocab-card">
+      <div>
+        <div class="vocab-en">${esc(v.word)}</div>
+        <div class="vocab-zh">${esc(v.zh)}</div>
+      </div>
+      <button type="button" class="speak-btn" style="width:26px;height:26px;" data-speak="${esc(v.word)}" title="朗读">${speakIconSvg()}</button>
+    </div>
+  `).join('');
+
+  mainEl.innerHTML = `
+    ${renderLessonHeader(lesson)}
+    <div class="card">
+      <div class="scene-kicker">MVP 第 ${lesson.num} 关 · ${esc(lesson.grammarTag)}</div>
+      <h1 class="scene-title">${esc(lesson.scene.heading)}</h1>
+      <p class="scene-desc">${esc(lesson.scene.desc)}</p>
+      <div class="scene-goal-box">🎯 ${esc(lesson.scene.goal)}</div>
+
+      <div style="font-size:13.5px;font-weight:700;margin-bottom:8px;">先听一听，这关学完就能说出：</div>
+      <div class="scene-examples">${exHtml}</div>
+
+      <div style="font-size:13.5px;font-weight:700;margin-bottom:8px;">本关只需要这几个简单单词：</div>
+      <div class="vocab-bar">${vocabHtml}</div>
+
+      <div class="action-row">
+        <button type="button" class="btn btn-primary" id="to-bridge-btn">下一步：看中文怎么变英文 →</button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'home'; render(); });
+  document.getElementById('to-bridge-btn')?.addEventListener('click', () => {
+    state.step = 'bridge';
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  bindSpeakButtons();
+}
+
+function renderBridgeStep(lesson) {
+  const b = lesson.bridge;
+  const slotsHtml = b.slots.map((s) => `
+    <div class="slot-box ${s.kind}">
+      <div class="slot-role">${esc(s.role)}</div>
+      <div class="slot-en">${esc(s.en)}</div>
+      <div class="slot-zh">${esc(s.zh)}</div>
+    </div>
+  `).join('');
+
+  mainEl.innerHTML = `
+    ${renderLessonHeader(lesson)}
+    <div class="card">
+      <div class="scene-kicker">四步中文桥接 · 1 分钟看懂结构</div>
+      <h1 class="scene-title">${esc(lesson.title)}</h1>
+
+      <div class="bridge-steps">
+        <div class="bridge-step-card">
+          <div class="bridge-step-label">第 1 步 · 先想中文意思</div>
+          <div style="font-size:18px;font-weight:600;">${esc(b.zhSentence)}</div>
+        </div>
+
+        <div class="bridge-step-card">
+          <div class="bridge-step-label">第 2 & 3 步 · 排好英文位置，放进单词</div>
+          <div class="slot-row">${slotsHtml}</div>
+        </div>
+
+        <div class="bridge-step-card">
+          <div class="bridge-step-label">第 4 步 · 组合成完整英文</div>
+          <div class="final-sentence-box">
+            <div>
+              <div class="ex-en" style="font-size:21px;font-weight:700;">${esc(b.enSentence)}</div>
+              <div class="ex-zh">${esc(b.zhSentence)}</div>
+            </div>
+            <button type="button" class="speak-btn" data-speak="${esc(b.enSentence)}" title="朗读">${speakIconSvg()}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bridge-tip">💡 <strong>避坑提醒：</strong>${esc(b.tip)}</div>
+
+      <div class="action-row">
+        <button type="button" class="btn btn-primary" id="to-practice-btn">看懂了，开始 6 题闯关 →</button>
+        <button type="button" class="btn btn-secondary" id="back-scene-btn">上一步</button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'home'; render(); });
+  document.getElementById('back-scene-btn')?.addEventListener('click', () => { state.step = 'scene'; render(); });
+  document.getElementById('to-practice-btn')?.addEventListener('click', () => {
+    addXp(10); // 完成讲解获得 +10 XP
+    state.step = 'practice';
+    state.exIdx = 0;
+    state.exState = newExState(lesson.exercises[0]);
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  bindSpeakButtons();
+}
+
+/* ==================== 练习渲染与判定 ==================== */
+function typeLabel(type) {
+  return {
+    choice: '选择题 · 基础识别',
+    fill: '填空题 · 结构搭配',
+    order: '排语序 · 词序直觉',
+    compose: '中文造句 · 独立表达',
+  }[type] || '练习';
+}
+
+function diagnoseCompose(userVal, ex) {
+  const norm = normalizeAnswer(userVal);
+  const words = norm.split(' ').filter(Boolean);
+  const checks = ex.checks || {};
+  const results = [];
+  if (checks.subject) {
+    const ok = checks.subject.some((w) => words.includes(w));
+    results.push({ label: ok ? '✓ 主语正确' : '检查主语', ok });
+  }
+  if (checks.verb) {
+    const ok = checks.verb.some((w) => words.includes(w));
+    results.push({ label: ok ? '✓ 动词正确' : '检查动词', ok });
+  }
+  if (checks.article) {
+    const ok = checks.article.some((w) => words.includes(w));
+    results.push({ label: ok ? '✓ 小标签正确' : '别漏 a/an/the', ok });
+  }
+  if (checks.object) {
+    const ok = checks.object.some((w) => words.includes(w));
+    results.push({ label: ok ? '✓ 宾语/表语正确' : '检查核心词拼写', ok });
+  }
+  return results;
+}
+
+function renderPracticeStep(lesson) {
+  const pool = getExercisePool();
+  const ex = pool[state.exIdx];
+  const es = state.exState;
+  const pct = Math.round(((state.exIdx + 1) / pool.length) * 100);
+  const locked = es.status === 'ok' || es.status === 'teach';
+
+  let interactHtml = '';
+  if (ex.type === 'choice') {
+    const sentHtml = ex.sentence
+      ? `<div class="q-sentence-box"><span>${esc(ex.sentence).replace('___', '<span class="blank-slot">&nbsp;</span>')}</span></div>`
+      : '';
+    const optsHtml = ex.options.map((o) => `
+      <button type="button" class="option-btn ${es.selected === o ? 'selected' : ''}" data-opt="${esc(o)}" ${locked ? 'disabled' : ''}>
+        ${esc(o)}
+      </button>
+    `).join('');
+    interactHtml = `${sentHtml}<div class="option-grid">${optsHtml}</div>`;
+  } else if (ex.type === 'fill') {
+    const displayBefore = esc(ex.before || '');
+    const displayAfter = esc(ex.after || '');
+    interactHtml = `
+      <div class="q-sentence-box">
+        <span>${displayBefore}<span class="blank-slot">${es.inputVal ? esc(es.inputVal) : '&nbsp;'}</span>${displayAfter}</span>
+      </div>
+      <input type="text" class="fill-input" id="fill-input" value="${esc(es.inputVal)}" placeholder="${esc(ex.placeholder || '请输入单词')}" autocomplete="off" ${locked ? 'disabled' : ''} />
+    `;
+  } else if (ex.type === 'order') {
+    const placedHtml = es.pickedIndices.length
+      ? es.pickedIndices.map((wIdx, pos) => `
+        <button type="button" class="word-tile placed" data-remove-pos="${pos}" ${locked ? 'disabled' : ''}>${esc(ex.words[wIdx])}</button>
+      `).join('')
+      : `<span class="order-placeholder">按顺序点击下方单词，组成句子…</span>`;
+    const bankHtml = ex.words.map((w, wIdx) => {
+      const used = es.pickedIndices.includes(wIdx);
+      return `<button type="button" class="word-tile ${used ? 'used' : ''}" data-pick-idx="${wIdx}" ${used || locked ? 'disabled' : ''}>${esc(w)}</button>`;
+    }).join('');
+    interactHtml = `
+      <div class="order-answer-zone">${placedHtml}</div>
+      <div class="word-bank">${bankHtml}</div>
+    `;
+  } else if (ex.type === 'compose') {
+    const chipsHtml = (ex.chips || []).map((c) => `<span class="hint-chip">${esc(c)}</span>`).join('');
+    interactHtml = `
+      <input type="text" class="compose-input" id="compose-input" value="${esc(es.inputVal)}" placeholder="在这里用英语写出来…" autocomplete="off" ${locked ? 'disabled' : ''} />
+      <div class="hint-chips">${chipsHtml}</div>
+    `;
+  }
+
+  // 三级温和反馈卡片
+  let feedbackHtml = '';
+  if (es.status === 'ok') {
+    feedbackHtml = `
+      <div class="feedback-card ok">
+        <div class="fb-title">✅ 太棒了，回答正确！</div>
+        <div class="fb-body">${esc(ex.explain2)}</div>
+      </div>
+    `;
+  } else if (es.status === 'hint') {
+    const diagHtml = es.diagChecks?.length
+      ? `<div class="diag-list">${es.diagChecks.map((d) => `<span class="diag-pill ${d.ok ? 'pass' : 'fix'}">${esc(d.label)}</span>`).join('')}</div>`
+      : '';
+    feedbackHtml = `
+      <div class="feedback-card hint">
+        <div class="fb-title">💡 差一点点！先给你一个小提示，再试一次：</div>
+        <div class="fb-body">${esc(ex.hint1)}${diagHtml}</div>
+      </div>
+    `;
+  } else if (es.status === 'teach') {
+    feedbackHtml = `
+      <div class="feedback-card teach">
+        <div class="fb-title">📖 没关系，我们再一起看一遍规律（已加入错题本）：</div>
+        <div class="fb-body">${esc(ex.explain2)}</div>
+      </div>
+    `;
+  }
+
+  const canCheck =
+    (ex.type === 'choice' && Boolean(es.selected)) ||
+    (ex.type === 'fill' && Boolean(es.inputVal.trim())) ||
+    (ex.type === 'order' && es.pickedIndices.length === ex.words.length) ||
+    (ex.type === 'compose' && Boolean(es.inputVal.trim()));
+
+  const isLast = state.exIdx === pool.length - 1;
+  const actionBtn = locked
+    ? `<button type="button" class="btn btn-primary" id="next-ex-btn">${isLast ? (state.isMistakeMode ? '完成专项复习 →' : '查看本关成果 →') : '继续下一题 →'}</button>`
+    : `<button type="button" class="btn btn-primary" id="check-ex-btn" ${canCheck ? '' : 'disabled'}>检查答案</button>`;
+
+  mainEl.innerHTML = `
+    ${renderLessonHeader(lesson)}
+    <div class="card">
+      <div class="progress-track" style="margin-bottom:14px;"><div class="progress-fill" style="width:${pct}%"></div></div>
+      <div class="q-header-row">
+        <span class="q-type-pill">${typeLabel(ex.type)}</span>
+        <span class="q-counter">第 ${state.exIdx + 1} / ${pool.length} 题</span>
+      </div>
+      <h2 class="q-prompt">${esc(ex.prompt)}</h2>
+      <p class="q-zh">中文意思：<strong>${esc(ex.zhHint)}</strong></p>
+
+      ${interactHtml}
+      ${feedbackHtml}
+
+      <div class="action-row">
+        ${actionBtn}
+        ${!locked && ex.type === 'order' && es.pickedIndices.length ? `<button type="button" class="btn btn-secondary" id="clear-order-btn">重排</button>` : ''}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => {
+    state.tab = state.isMistakeMode ? 'mistakes' : 'home';
+    render();
+  });
+
+  // 选项点击
+  mainEl.querySelectorAll('[data-opt]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.acc === 'rule') {
-        state.openRuleHint = !state.openRuleHint;
-        document.getElementById('acc-rule')?.classList.toggle('open', state.openRuleHint);
-      } else {
-        state.openVocab = !state.openVocab;
-        document.getElementById('acc-vocab')?.classList.toggle('open', state.openVocab);
-      }
+      if (locked) return;
+      es.selected = btn.dataset.opt;
+      if (es.status === 'hint') es.status = 'idle';
+      render();
     });
   });
-}
 
-function renderNextButton(stage, disabled = false) {
-  const isLast = state.questionIdx === stage.questions.length - 1;
-  return `<button class="btn btn-primary" id="next-q-btn" ${disabled ? 'disabled' : ''}>${isLast ? '查看本关结果 →' : '下一题 →'}</button>`;
-}
+  // 输入框实时同步
+  const fillInput = document.getElementById('fill-input');
+  if (fillInput) {
+    fillInput.addEventListener('input', () => {
+      es.inputVal = fillInput.value;
+      const btn = document.getElementById('check-ex-btn');
+      if (btn) btn.disabled = !es.inputVal.trim();
+    });
+    fillInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex, pool);
+    });
+  }
+  const composeInput = document.getElementById('compose-input');
+  if (composeInput) {
+    composeInput.addEventListener('input', () => {
+      es.inputVal = composeInput.value;
+      const btn = document.getElementById('check-ex-btn');
+      if (btn) btn.disabled = !es.inputVal.trim();
+    });
+    composeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex, pool);
+    });
+  }
 
-function renderPrevButton() {
-  if (state.questionIdx === 0) return '';
-  return `<button class="btn btn-secondary" id="prev-q-btn">上一题</button>`;
-}
-
-function bindPrevNext(stage) {
-  document.getElementById('prev-q-btn')?.addEventListener('click', () => {
-    if (state.questionIdx > 0) {
-      state.questionIdx--;
-      state.openRuleHint = false;
-      state.openVocab = false;
-      state.qState = createInitialQState(stage, stage.questions[state.questionIdx]);
-      renderAll();
-    }
+  // 排语序点击
+  mainEl.querySelectorAll('[data-pick-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (locked) return;
+      es.pickedIndices.push(Number(btn.dataset.pickIdx));
+      if (es.status === 'hint') es.status = 'idle';
+      render();
+    });
   });
-  document.getElementById('next-q-btn')?.addEventListener('click', () => {
-    if (state.questionIdx < stage.questions.length - 1) {
-      state.questionIdx++;
-      state.openRuleHint = false;
-      state.openVocab = false;
-      state.qState = createInitialQState(stage, stage.questions[state.questionIdx]);
-      renderAll();
+  mainEl.querySelectorAll('[data-remove-pos]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (locked) return;
+      es.pickedIndices.splice(Number(btn.dataset.removePos), 1);
+      render();
+    });
+  });
+  document.getElementById('clear-order-btn')?.addEventListener('click', () => {
+    es.pickedIndices = [];
+    render();
+  });
+
+  // 检查与下一题
+  document.getElementById('check-ex-btn')?.addEventListener('click', () => checkExercise(ex, pool));
+  document.getElementById('next-ex-btn')?.addEventListener('click', () => {
+    if (state.exIdx < pool.length - 1) {
+      state.exIdx++;
+      state.exState = newExState(pool[state.exIdx]);
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
-      finishStage(stage);
+      completeRound();
     }
   });
 }
 
-function finishStage(stage) {
-  const total = stage.questions.length;
-  const correct = stage.questions.filter((q) => state.roundResults[q.id]).length;
-  const pct = Math.round((correct / total) * 100);
-  const prev = state.progress.stages[stage.id];
-  state.progress.stages[stage.id] = {
-    completed: true,
-    bestPct: prev ? Math.max(prev.bestPct, pct) : pct,
-    lastPct: pct,
-    lastCorrect: correct,
-    total,
+function checkExercise(ex) {
+  const es = state.exState;
+  let correct = false;
+
+  if (ex.type === 'choice') {
+    correct = es.selected === ex.answer;
+  } else if (ex.type === 'fill') {
+    const val = normalizeAnswer(es.inputVal);
+    correct = ex.accepted.some((a) => normalizeAnswer(a) === val);
+  } else if (ex.type === 'order') {
+    const got = es.pickedIndices.map((i) => ex.words[i]).join(' ');
+    correct = normalizeAnswer(got) === normalizeAnswer(ex.answer.join(' '));
+  } else if (ex.type === 'compose') {
+    const val = normalizeAnswer(es.inputVal);
+    correct = ex.accepted.some((a) => normalizeAnswer(a) === val);
+    es.diagChecks = diagnoseCompose(es.inputVal, ex);
+  }
+
+  if (correct) {
+    es.status = 'ok';
+    state.roundCorrect++;
+    if (es.attempts === 0) {
+      state.roundFirstTryCorrect++;
+    }
+    removeMistake(ex.id);
+    addXp(ex.type === 'compose' ? 20 : 10);
+  } else {
+    es.attempts++;
+    if (es.attempts === 1) {
+      es.status = 'hint';
+    } else {
+      es.status = 'teach';
+      addMistake(state.isMistakeMode ? ex._lessonId : state.activeLessonId, ex);
+    }
+  }
+  render();
+}
+
+function completeRound() {
+  if (state.isMistakeMode) {
+    state.tab = 'mistakes';
+    state.isMistakeMode = false;
+    render();
+    return;
+  }
+  const lesson = findLesson(state.activeLessonId);
+  const total = lesson.exercises.length;
+  const score = Math.round((state.roundCorrect / total) * 100);
+  const prev = state.progress.lessons[lesson.id] || { mastery: 0, bestScore: 0, completedCount: 0 };
+
+  let newMastery = 1;
+  if (score >= 95 && state.roundFirstTryCorrect >= total - 1) newMastery = 4;
+  else if (score >= 80) newMastery = 3;
+  else if (score >= 50) newMastery = 2;
+
+  state.progress.lessons[lesson.id] = {
+    mastery: Math.max(prev.mastery, newMastery),
+    bestScore: Math.max(prev.bestScore, score),
+    completedCount: prev.completedCount + 1,
   };
+
+  if (!state.progress.badges.includes(lesson.badge.id)) {
+    state.progress.badges.push(lesson.badge.id);
+  }
+  for (const t of lesson.takeaways) {
+    if (!state.progress.completedSentences.some((s) => s.en === t.en)) {
+      state.progress.completedSentences.push(t);
+    }
+  }
+  recordStudyDay();
   saveProgress();
-  state.view = 'summary';
-  renderAll();
+  updateTopbar();
+
+  state.step = 'summary';
+  render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-/* ======================== 原理讲解视图 ======================== */
-function renderLessonView(stage) {
-  const blocksHtml = stage.lesson.blocks.map((b) => {
-    let inner = `<h3>${escapeHtml(b.heading)}</h3>`;
-    if (b.body) inner += `<p>${escapeHtml(b.body)}</p>`;
-    if (b.formulas) {
-      inner += `<div class="formula-row">${b.formulas.map((f) => `<span class="formula-pill">${escapeHtml(f)}</span>`).join('')}</div>`;
-    }
-    if (b.table) {
-      const rows = b.table.map((r) => `
-        <tr>
-          <td><strong>${escapeHtml(r.col1)}</strong></td>
-          <td>${escapeHtml(r.col2)}</td>
-          ${r.col3 ? `<td class="mono-en">${escapeHtml(r.col3)}</td>` : ''}
-        </tr>
-      `).join('');
-      inner += `<table class="lesson-table"><tbody>${rows}</tbody></table>`;
-    }
-    if (b.example) {
-      inner += `
-        <div class="example-mini">
-          <div class="example-mini-en">${escapeHtml(b.example.en)}</div>
-          <div class="example-mini-zh">${escapeHtml(b.example.zh)}</div>
-        </div>
-      `;
-    }
-    return `<div class="lesson-block">${inner}</div>`;
-  }).join('');
+function renderSummaryStep(lesson) {
+  const rec = state.progress.lessons[lesson.id];
+  const mInfo = MASTERY_LABELS[rec ? rec.mastery : 1];
+  const idx = MVP_LESSONS.findIndex((l) => l.id === lesson.id);
+  const nextLesson = idx < MVP_LESSONS.length - 1 ? MVP_LESSONS[idx + 1] : null;
 
-  els.mainContent.innerHTML = `
-    ${renderHeaderBar(stage, 'lesson')}
-    <div class="card">
-      <div class="lesson-grid">${blocksHtml}</div>
-      <div class="action-row">
-        <button class="btn btn-primary" id="start-practice-btn">开始本关练习（${stage.questions.length} 题）→</button>
+  const takeawaysHtml = lesson.takeaways.map((t) => `
+    <div class="takeaway-item">
+      <div>
+        <div style="font-family:var(--font-serif);font-size:17px;font-weight:600;">${esc(t.en)}</div>
+        <div style="font-size:13px;color:var(--text-secondary);">${esc(t.zh)}</div>
       </div>
+      <button type="button" class="speak-btn" data-speak="${esc(t.en)}" title="朗读">${speakIconSvg()}</button>
     </div>
-  `;
+  `).join('');
 
-  document.getElementById('toggle-lesson-btn')?.addEventListener('click', () => {
-    state.view = 'practice';
-    renderAll();
-  });
-  document.getElementById('start-practice-btn')?.addEventListener('click', () => {
-    state.view = 'practice';
-    renderAll();
-  });
-}
-
-/* ======================== 结算页视图 ======================== */
-function renderSummaryView(stage) {
-  const total = stage.questions.length;
-  const correct = stage.questions.filter((q) => state.roundResults[q.id]).length;
-  const pct = Math.round((correct / total) * 100);
-  const hasNext = state.stageIdx < STAGES.length - 1;
-
-  const listHtml = stage.questions.map((q, idx) => {
-    const ok = Boolean(state.roundResults[q.id]);
-    const displayText = q.sentence || (q.sentenceParts ? q.sentenceParts.map((p) => p.text).join('') : (q.segments ? q.segments.map((s) => s.text).join('') : ''));
-    return `
-      <div class="summary-item">
-        <div>
-          <div class="summary-item-en">${idx + 1}. ${escapeHtml(displayText)}</div>
-        </div>
-        <span class="${ok ? 'tag-ok' : 'tag-err'}">${ok ? '✓ 正确' : '待巩固'}</span>
-      </div>
-    `;
-  }).join('');
-
-  els.mainContent.innerHTML = `
-    ${renderHeaderBar(stage, 'practice')}
+  mainEl.innerHTML = `
+    ${renderLessonHeader(lesson)}
     <div class="card">
       <div class="summary-hero">
-        <div class="summary-badge">${pct >= 80 ? '✓' : '★'}</div>
-        <div class="summary-score">${pct}%</div>
-        <div class="summary-meta">本关答对 ${correct} / ${total} 题 · 已自动记录通关状态</div>
+        <div class="summary-badge-icon">${lesson.badge.emoji}</div>
+        <h1 class="summary-title">恭喜完成「${esc(lesson.title)}」</h1>
+        <div style="font-size:14px;color:var(--text-secondary);">点亮徽章：<strong>${esc(lesson.badge.name)}</strong> · ${esc(lesson.badge.desc)}</div>
+        <div class="summary-stats">
+          <span class="stat-chip">本关掌握度：<span class="mastery-pill ${mInfo.cls}">${mInfo.label}</span></span>
+          <span class="stat-chip">本次获得：+${state.roundXp} XP</span>
+          <span class="stat-chip">通过题目：${state.roundCorrect} / ${lesson.exercises.length}</span>
+        </div>
       </div>
-      <div class="summary-list">${listHtml}</div>
+
+      <div style="font-size:14px;font-weight:700;margin-bottom:8px;">今天你已经学会说出这几句英语（点击小喇叭跟读）：</div>
+      <div class="takeaway-list">${takeawaysHtml}</div>
+
       <div class="action-row" style="justify-content:center;">
-        <button class="btn btn-secondary" id="retry-stage-btn">重新练习本关</button>
-        ${hasNext ? `<button class="btn btn-primary" id="go-next-stage-btn">进入下一关 →</button>` : `<button class="btn btn-primary" id="go-first-stage-btn">回到第 01 关复习</button>`}
+        <button type="button" class="btn btn-secondary" id="summary-retry-btn">再刷一遍巩固</button>
+        ${nextLesson
+          ? `<button type="button" class="btn btn-primary" id="summary-next-btn">进入下一关：${esc(nextLesson.title)} →</button>`
+          : `<button type="button" class="btn btn-primary" id="summary-profile-btn">查看我的成长档案 →</button>`}
       </div>
     </div>
   `;
 
-  document.getElementById('toggle-lesson-btn')?.addEventListener('click', () => {
-    state.view = 'lesson';
-    renderAll();
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'home'; render(); });
+  document.getElementById('summary-retry-btn')?.addEventListener('click', () => startLesson(lesson.id));
+  document.getElementById('summary-next-btn')?.addEventListener('click', () => startLesson(nextLesson.id));
+  document.getElementById('summary-profile-btn')?.addEventListener('click', () => {
+    state.tab = 'profile';
+    render();
   });
-  document.getElementById('retry-stage-btn')?.addEventListener('click', () => {
-    selectStage(state.stageIdx, 'practice');
-  });
-  document.getElementById('go-next-stage-btn')?.addEventListener('click', () => {
-    selectStage(state.stageIdx + 1, 'practice');
-  });
-  document.getElementById('go-first-stage-btn')?.addEventListener('click', () => {
-    selectStage(0, 'lesson');
-  });
-}
-
-/* ======================== 双色涂色共享渲染 ======================== */
-function renderBrushSentenceUI(tokens, qs, readonly, labels) {
-  const tokensHtml = tokens.map((t) => {
-    const role = qs.marks[t.idx] || '';
-    const cls = ['word-token', role, readonly ? 'readonly' : ''].filter(Boolean).join(' ');
-    return `<span class="${cls}" data-tok-idx="${t.idx}">${escapeHtml(t.word)}</span>${t.punct ? `<span class="punct-token">${escapeHtml(t.punct)}</span>` : ' '}`;
-  }).join('');
-
-  const subjSelected = tokens.filter((t) => qs.marks[t.idx] === 'subj').map((t) => t.word).join(' ');
-  const predSelected = tokens.filter((t) => qs.marks[t.idx] === 'pred').map((t) => t.word).join(' ');
-
-  return `
-    <div class="sentence-box">
-      <div class="sentence-text">${tokensHtml}</div>
-    </div>
-    ${readonly ? '' : `
-      <div class="brush-toolbar">
-        <div class="brush-group">
-          <button type="button" class="brush-btn subj ${qs.brush === 'subj' ? 'active' : ''}" data-brush="subj">
-            <span class="brush-dot subj"></span>${escapeHtml(labels.subj)}
-          </button>
-          <button type="button" class="brush-btn pred ${qs.brush === 'pred' ? 'active' : ''}" data-brush="pred">
-            <span class="brush-dot pred"></span>${escapeHtml(labels.pred)}
-          </button>
-        </div>
-        <button type="button" class="text-btn muted-btn" id="clear-marks-btn">清除标记</button>
-      </div>
-    `}
-    <div class="selected-preview">
-      <div class="selected-slot">
-        <span class="slot-label subj">${escapeHtml(labels.subjShort)}</span>
-        <span class="slot-value">${subjSelected ? escapeHtml(subjSelected) : '<span style="color:#9ca3af">未选择</span>'}</span>
-      </div>
-      <div class="selected-slot">
-        <span class="slot-label pred">${escapeHtml(labels.predShort)}</span>
-        <span class="slot-value">${predSelected ? escapeHtml(predSelected) : '<span style="color:#9ca3af">未选择</span>'}</span>
-      </div>
-    </div>
-  `;
-}
-
-function bindBrushEvents(tokens, qs, readonly, rerender) {
-  if (readonly) return;
-  els.mainContent.querySelectorAll('.brush-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      qs.brush = btn.dataset.brush;
-      rerender();
-    });
-  });
-  els.mainContent.querySelectorAll('.word-token').forEach((el) => {
-    el.addEventListener('click', () => {
-      const idx = Number(el.dataset.tokIdx);
-      if (qs.marks[idx] === qs.brush) {
-        delete qs.marks[idx];
-      } else {
-        qs.marks[idx] = qs.brush;
-      }
-      rerender();
-    });
-  });
-  document.getElementById('clear-marks-btn')?.addEventListener('click', () => {
-    qs.marks = {};
-    rerender();
-  });
-}
-
-/* ======================== 第 01 关：成句判断 ======================== */
-function renderStage1(stage, q) {
-  const qs = state.qState;
-  const tokens = tokenizeSentence(q.sentence);
-  const showStep2 = q.isComplete && qs.step === 2;
-
-  const stepperHtml = `
-    <div class="stepper">
-      <div class="step-pill ${qs.step === 1 && !qs.submitted ? 'active' : 'done'}">
-        <span class="step-num">${qs.step === 2 || qs.submitted ? '✓' : '1'}</span>
-        <span>判断成句</span>
-      </div>
-      <span class="step-line"></span>
-      <div class="step-pill ${showStep2 ? 'active' : ''}">
-        <span class="step-num">2</span>
-        <span>找原句主干</span>
-      </div>
-    </div>
-  `;
-
-  let bodyHtml = '';
-  if (!showStep2) {
-    bodyHtml = `
-      <h2 class="prompt-title">这段话能单独成句吗？</h2>
-      <p class="prompt-hint">用“×× 是什么 / ×× 做什么 / ×× 怎么样”检查它有没有完整的主体和谓语陈述。</p>
-      <div class="sentence-box">
-        <div class="sentence-text">${escapeHtml(q.sentence)}</div>
-      </div>
-      <div class="radio-group">
-        <button type="button" class="radio-option ${qs.completeChoice === true ? 'selected' : ''}" data-complete="true">
-          <span class="radio-circle"></span><span>能成句（完整句子）</span>
-        </button>
-        <button type="button" class="radio-option ${qs.completeChoice === false ? 'selected' : ''}" data-complete="false">
-          <span class="radio-circle"></span><span>不能成句（残缺片段）</span>
-        </button>
-      </div>
-    `;
-  } else {
-    bodyHtml = `
-      <h2 class="prompt-title">找出原句主干</h2>
-      <p class="prompt-hint">淡天蓝标出“谁/什么”，淡薄荷绿标出“是什么/做什么/怎么样”。地点、时间等可有可无的修饰不用涂。</p>
-      ${renderBrushSentenceUI(tokens, qs, qs.submitted, {
-        subj: '标 谁 / 什么',
-        pred: '标 是什么 / 做什么 / 怎么样',
-        subjShort: '谁 / 什么',
-        predShort: '做什么 / 怎么样',
-      })}
-    `;
-  }
-
-  let feedbackHtml = '';
-  if (qs.submitted) {
-    const subjText = q.subjectWords ? q.subjectWords.join(' ') : '';
-    const predText = q.predicateWords ? q.predicateWords.join(' ') : '';
-    feedbackHtml = `
-      <div class="feedback-box ${qs.isCorrect ? 'ok' : 'err'}">
-        <div class="feedback-title">${qs.isCorrect ? '回答正确！' : '这里需要调整一下'}</div>
-        <div class="feedback-detail">${escapeHtml(q.explanation)}</div>
-        ${q.isComplete ? `<div class="answer-chips"><div><strong>标准主干：</strong><span class="slot-label subj">${escapeHtml(subjText)}</span> + <span class="slot-label pred">${escapeHtml(predText)}</span></div></div>` : ''}
-        <div class="feedback-translation"><strong>参考译文：</strong>${escapeHtml(q.translation)}</div>
-      </div>
-    `;
-  } else if (qs.step === 1 && qs.step1Checked && !qs.step1Correct) {
-    feedbackHtml = `
-      <div class="feedback-box err">
-        <div class="feedback-title">判断有误，再试一次</div>
-        <div class="feedback-detail">${escapeHtml(q.ruleHint)}</div>
-      </div>
-    `;
-  }
-
-  let actionsHtml = '';
-  if (qs.submitted) {
-    actionsHtml = `${renderNextButton(stage)}${renderPrevButton()}`;
-  } else if (!showStep2) {
-    actionsHtml = `<button class="btn btn-primary" id="check-step1-btn" ${qs.completeChoice === null ? 'disabled' : ''}>检查答案</button>${renderPrevButton()}`;
-  } else {
-    const hasBoth = Object.values(qs.marks).includes('subj') && Object.values(qs.marks).includes('pred');
-    actionsHtml = `<button class="btn btn-primary" id="check-step2-btn" ${hasBoth ? '' : 'disabled'}>检查主干</button><button class="btn btn-secondary" id="back-step1-btn">上一步</button>`;
-  }
-
-  els.mainContent.innerHTML = `
-    ${renderHeaderBar(stage, 'practice')}
-    <div class="card">
-      ${renderProgressHeader(stage)}
-      ${stepperHtml}
-      ${bodyHtml}
-      ${renderAccordions(q)}
-      ${feedbackHtml}
-      <div class="action-row">${actionsHtml}</div>
-    </div>
-  `;
-
-  document.getElementById('toggle-lesson-btn')?.addEventListener('click', () => {
-    state.view = 'lesson';
-    renderAll();
-  });
-  bindAccordions();
-  bindPrevNext(stage);
-
-  els.mainContent.querySelectorAll('[data-complete]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (qs.submitted) return;
-      qs.completeChoice = btn.dataset.complete === 'true';
-      qs.step1Checked = false;
-      renderAll();
-    });
-  });
-
-  document.getElementById('check-step1-btn')?.addEventListener('click', () => {
-    qs.step1Checked = true;
-    qs.step1Correct = qs.completeChoice === q.isComplete;
-    if (qs.step1Correct) {
-      if (q.isComplete) {
-        qs.step = 2;
-      } else {
-        qs.submitted = true;
-        qs.isCorrect = true;
-        state.roundResults[q.id] = true;
-      }
-    }
-    renderAll();
-  });
-
-  document.getElementById('back-step1-btn')?.addEventListener('click', () => {
-    qs.step = 1;
-    renderAll();
-  });
-
-  bindBrushEvents(tokens, qs, qs.submitted, renderAll);
-
-  document.getElementById('check-step2-btn')?.addEventListener('click', () => {
-    const expSubj = wordListToIndices(tokens, q.subjectWords);
-    const expPred = wordListToIndices(tokens, q.predicateWords);
-    const gotSubj = Object.entries(qs.marks).filter(([, v]) => v === 'subj').map(([k]) => Number(k));
-    const gotPred = Object.entries(qs.marks).filter(([, v]) => v === 'pred').map(([k]) => Number(k));
-    const ok = arraysEqualAsSets(gotSubj, expSubj) && arraysEqualAsSets(gotPred, expPred);
-    qs.submitted = true;
-    qs.isCorrect = ok;
-    state.roundResults[q.id] = ok;
-    renderAll();
-  });
-}
-
-/* ======================== 第 02 / 04 / 05 关：单选 ======================== */
-function renderSingleChoiceStage(stage, q) {
-  const qs = state.qState;
-  const options = q.options || stage.options;
-  const isVertical = options.some((o) => o.length > 8);
-
-  let sentenceHtml = '';
-  if (q.sentenceParts) {
-    sentenceHtml = q.sentenceParts.map((part) => {
-      if (part.style) {
-        return `<span class="chunk-mark ${escapeHtml(part.style)}">${escapeHtml(part.text)}</span>`;
-      }
-      return escapeHtml(part.text);
-    }).join('');
-  } else {
-    sentenceHtml = escapeHtml(q.sentence);
-  }
-
-  const optionsHtml = options.map((opt) => {
-    const sel = qs.selected === opt ? 'selected' : '';
-    return `
-      <button type="button" class="radio-option ${sel}" data-opt="${escapeHtml(opt)}">
-        <span class="radio-circle"></span>
-        <span>${escapeHtml(opt)}</span>
-      </button>
-    `;
-  }).join('');
-
-  let feedbackHtml = '';
-  if (qs.submitted) {
-    feedbackHtml = `
-      <div class="feedback-box ${qs.isCorrect ? 'ok' : 'err'}">
-        <div class="feedback-title">${qs.isCorrect ? '回答正确！' : `正确答案：${escapeHtml(q.answer)}`}</div>
-        <div class="feedback-detail">${escapeHtml(q.explanation)}</div>
-        <div class="feedback-translation"><strong>参考译文：</strong>${escapeHtml(q.translation)}</div>
-      </div>
-    `;
-  }
-
-  els.mainContent.innerHTML = `
-    ${renderHeaderBar(stage, 'practice')}
-    <div class="card">
-      ${renderProgressHeader(stage)}
-      <h2 class="prompt-title">${escapeHtml(stage.choicePrompt)}</h2>
-      <div class="sentence-box">
-        <div class="sentence-text">${sentenceHtml}</div>
-      </div>
-      <div class="radio-group ${isVertical ? 'vertical' : ''}">${optionsHtml}</div>
-      ${renderAccordions(q)}
-      ${feedbackHtml}
-      <div class="action-row">
-        ${qs.submitted
-          ? `${renderNextButton(stage)}${renderPrevButton()}`
-          : `<button class="btn btn-primary" id="submit-choice-btn" ${qs.selected ? '' : 'disabled'}>提交答案</button>${renderPrevButton()}`}
-      </div>
-    </div>
-  `;
-
-  document.getElementById('toggle-lesson-btn')?.addEventListener('click', () => {
-    state.view = 'lesson';
-    renderAll();
-  });
-  bindAccordions();
-  bindPrevNext(stage);
-
-  els.mainContent.querySelectorAll('[data-opt]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (qs.submitted) return;
-      qs.selected = btn.dataset.opt;
-      renderAll();
-    });
-  });
-
-  document.getElementById('submit-choice-btn')?.addEventListener('click', () => {
-    const ok = qs.selected === q.answer;
-    qs.submitted = true;
-    qs.isCorrect = ok;
-    state.roundResults[q.id] = ok;
-    renderAll();
-  });
-}
-
-/* ======================== 第 03 关：成分与修饰 ======================== */
-function renderStage3(stage, q) {
-  const qs = state.qState;
-
-  const sentenceHtml = q.segments.map((seg) => {
-    if (typeof seg.chunkIdx === 'number') {
-      const num = q.chunks[seg.chunkIdx].num;
-      return `<span class="chunk-sup">${num}</span><span class="chunk-mark">${escapeHtml(seg.text)}</span>`;
-    }
-    return escapeHtml(seg.text);
-  }).join('');
-
-  const chunkRowsHtml = q.chunks.map((c, idx) => {
-    const opts = ROLE_OPTIONS.map((r) => `<option value="${escapeHtml(r)}" ${qs.chunkRoles[idx] === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
-    return `
-      <div class="dropdown-row">
-        <div class="dropdown-chunk-label">
-          <span class="chunk-sup" style="vertical-align:middle;margin:0;">${c.num}</span>
-          <span class="dropdown-chunk-text">${escapeHtml(c.text)}</span>
-        </div>
-        <select class="select-input" data-chunk-idx="${idx}" ${qs.submitted ? 'disabled' : ''}>
-          <option value="">选择成分</option>
-          ${opts}
-        </select>
-      </div>
-    `;
-  }).join('');
-
-  const modOpts = q.modQuestion.options.map((o) => `<option value="${escapeHtml(o)}" ${qs.modTarget === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('');
-
-  const allFilled = qs.chunkRoles.every(Boolean) && Boolean(qs.modTarget);
-
-  let feedbackHtml = '';
-  if (qs.submitted) {
-    const ansLines = q.chunks.map((c) => `<div><strong>${c.num}. ${escapeHtml(c.text)}：</strong>${escapeHtml(c.answer)}</div>`).join('');
-    feedbackHtml = `
-      <div class="feedback-box ${qs.isCorrect ? 'ok' : 'err'}">
-        <div class="feedback-title">${qs.isCorrect ? '全部判断正确！' : '部分选项有误，请看解析'}</div>
-        <div class="feedback-detail">${escapeHtml(q.explanation)}</div>
-        <div class="answer-chips">
-          ${ansLines}
-          <div><strong>修饰对象：</strong>${escapeHtml(q.modQuestion.answer)}</div>
-        </div>
-        <div class="feedback-translation"><strong>参考译文：</strong>${escapeHtml(q.translation)}</div>
-      </div>
-    `;
-  }
-
-  els.mainContent.innerHTML = `
-    ${renderHeaderBar(stage, 'practice')}
-    <div class="card">
-      ${renderProgressHeader(stage)}
-      <h2 class="prompt-title">判断三个语块的成分，并锁定修饰对象</h2>
-      <div class="sentence-box">
-        <div class="sentence-text">${sentenceHtml}</div>
-      </div>
-      <div class="dropdown-section">
-        <div class="dropdown-section-title">每个标出的语块作什么成分？</div>
-        <div class="dropdown-list">${chunkRowsHtml}</div>
-      </div>
-      <div class="dropdown-section">
-        <div class="dropdown-section-title">修饰关系</div>
-        <div class="dropdown-row">
-          <div class="dropdown-chunk-label">
-            <span class="dropdown-chunk-text" style="font-family:var(--font-sans);font-size:14px;">${escapeHtml(q.modQuestion.label)}</span>
-          </div>
-          <select class="select-input" id="mod-target-select" ${qs.submitted ? 'disabled' : ''}>
-            <option value="">选择对象</option>
-            ${modOpts}
-          </select>
-        </div>
-      </div>
-      ${renderAccordions(q)}
-      ${feedbackHtml}
-      <div class="action-row">
-        ${qs.submitted
-          ? `${renderNextButton(stage)}${renderPrevButton()}`
-          : `<button class="btn btn-primary" id="submit-s3-btn" ${allFilled ? '' : 'disabled'}>提交答案</button>${renderPrevButton()}`}
-      </div>
-    </div>
-  `;
-
-  document.getElementById('toggle-lesson-btn')?.addEventListener('click', () => {
-    state.view = 'lesson';
-    renderAll();
-  });
-  bindAccordions();
-  bindPrevNext(stage);
-
-  els.mainContent.querySelectorAll('[data-chunk-idx]').forEach((sel) => {
-    sel.addEventListener('change', () => {
-      qs.chunkRoles[Number(sel.dataset.chunkIdx)] = sel.value;
-      updateSubmitBtnState('submit-s3-btn', qs.chunkRoles.every(Boolean) && Boolean(qs.modTarget));
-    });
-  });
-
-  document.getElementById('mod-target-select')?.addEventListener('change', (e) => {
-    qs.modTarget = e.target.value;
-    updateSubmitBtnState('submit-s3-btn', qs.chunkRoles.every(Boolean) && Boolean(qs.modTarget));
-  });
-
-  document.getElementById('submit-s3-btn')?.addEventListener('click', () => {
-    const rolesOk = q.chunks.every((c, idx) => qs.chunkRoles[idx] === c.answer);
-    const modOk = qs.modTarget === q.modQuestion.answer;
-    const ok = rolesOk && modOk;
-    qs.submitted = true;
-    qs.isCorrect = ok;
-    state.roundResults[q.id] = ok;
-    renderAll();
-  });
-}
-
-function updateSubmitBtnState(btnId, enabled) {
-  const btn = document.getElementById(btnId);
-  if (btn) btn.disabled = !enabled;
-}
-
-/* ======================== 第 06 关：两步综合拆句 ======================== */
-function renderStage6(stage, q) {
-  const qs = state.qState;
-  const tokens = tokenizeSentence(q.sentence);
-
-  const stepperHtml = `
-    <div class="stepper">
-      <div class="step-pill ${qs.step === 1 ? 'active' : 'done'}">
-        <span class="step-num">${qs.step === 2 ? '✓' : '1'}</span>
-        <span>主干与句型</span>
-      </div>
-      <span class="step-line"></span>
-      <div class="step-pill ${qs.step === 2 ? 'active' : ''}">
-        <span class="step-num">2</span>
-        <span>修饰与关系</span>
-      </div>
-    </div>
-  `;
-
-  let bodyHtml = '';
-  if (qs.step === 1) {
-    const patternOpts = PATTERN_OPTIONS.map((p) => `
-      <button type="button" class="radio-option ${qs.pattern === p ? 'selected' : ''}" data-pattern="${escapeHtml(p)}">
-        <span class="radio-circle"></span><span>${escapeHtml(p)}</span>
-      </button>
-    `).join('');
-
-    bodyHtml = `
-      <h2 class="prompt-title">第一步：标出主干骨架，并选出基本句型</h2>
-      <p class="prompt-hint">先剥离时间、原因、分词等修饰语，只涂最核心的“主语骨架”和“谓语骨架”。</p>
-      ${renderBrushSentenceUI(tokens, qs, false, {
-        subj: '标主语骨架',
-        pred: '标谓语骨架',
-        subjShort: '主语骨架',
-        predShort: '谓语骨架',
-      })}
-      <div class="dropdown-section-title" style="margin-top:8px;">选择主干的基本句型</div>
-      <div class="radio-group">${patternOpts}</div>
-    `;
-  } else {
-    const modRowsHtml = q.modifiers.map((m, idx) => {
-      const tOpts = MOD_TYPE_OPTIONS.map((t) => `<option value="${escapeHtml(t)}" ${qs.modSelections[idx].type === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
-      const targetOpts = m.targetOptions.map((o) => `<option value="${escapeHtml(o)}" ${qs.modSelections[idx].target === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('');
-      return `
-        <div class="dropdown-row dual">
-          <div class="dropdown-chunk-label">
-            <span class="chunk-sup" style="vertical-align:middle;margin:0;">${idx + 1}</span>
-            <span class="dropdown-chunk-text">${escapeHtml(m.chunk)}</span>
-          </div>
-          <select class="select-input" data-mod-type="${idx}" ${qs.submitted ? 'disabled' : ''}>
-            <option value="">选择类型</option>
-            ${tOpts}
-          </select>
-          <select class="select-input" data-mod-target="${idx}" ${qs.submitted ? 'disabled' : ''}>
-            <option value="">修饰对象</option>
-            ${targetOpts}
-          </select>
-        </div>
-      `;
-    }).join('');
-
-    bodyHtml = `
-      <h2 class="prompt-title">第二步：判断每块修饰语的类型与挂载对象</h2>
-      <div class="sentence-box">
-        <div class="sentence-text">${escapeHtml(q.sentence)}</div>
-      </div>
-      <div class="dropdown-section">
-        <div class="dropdown-list">${modRowsHtml}</div>
-      </div>
-    `;
-  }
-
-  let feedbackHtml = '';
-  if (qs.step === 1 && qs.step1Checked && !qs.step1Correct) {
-    feedbackHtml = `
-      <div class="feedback-box err">
-        <div class="feedback-title">主干或句型还有偏差</div>
-        <div class="feedback-detail">请对照：主语骨架是 <strong>${escapeHtml(q.subjectWords.join(' '))}</strong>，谓语骨架是 <strong>${escapeHtml(q.predicateWords.join(' '))}</strong>，句型是 <strong>${escapeHtml(q.pattern)}</strong>。你可以调整后重试，也可以直接进入第二步。</div>
-      </div>
-    `;
-  } else if (qs.submitted) {
-    const ansLines = q.modifiers.map((m, i) => `<div><strong>${i + 1}. ${escapeHtml(m.chunk)}：</strong>${escapeHtml(m.typeAnswer)} → 修饰 <strong>${escapeHtml(m.targetAnswer)}</strong></div>`).join('');
-    feedbackHtml = `
-      <div class="feedback-box ${qs.isCorrect ? 'ok' : 'err'}">
-        <div class="feedback-title">${qs.isCorrect ? '完整拆句通关！' : '拆句完成，请核对解析'}</div>
-        <div class="feedback-detail">${escapeHtml(q.explanation)}</div>
-        <div class="answer-chips">
-          <div><strong>主干：</strong><span class="slot-label subj">${escapeHtml(q.subjectWords.join(' '))}</span> + <span class="slot-label pred">${escapeHtml(q.predicateWords.join(' '))}</span>（${escapeHtml(q.pattern)}）</div>
-          ${ansLines}
-        </div>
-        <div class="feedback-translation"><strong>参考译文：</strong>${escapeHtml(q.translation)}</div>
-      </div>
-    `;
-  }
-
-  let actionsHtml = '';
-  if (qs.step === 1) {
-    const ready1 = Object.values(qs.marks).includes('subj') && Object.values(qs.marks).includes('pred') && Boolean(qs.pattern);
-    actionsHtml = `
-      <button class="btn btn-primary" id="submit-s6-step1" ${ready1 ? '' : 'disabled'}>提交主干与句型 →</button>
-      ${qs.step1Checked && !qs.step1Correct ? `<button class="btn btn-secondary" id="skip-to-step2">继续第二步</button>` : ''}
-      ${renderPrevButton()}
-    `;
-  } else if (!qs.submitted) {
-    const ready2 = qs.modSelections.every((s) => s.type && s.target);
-    actionsHtml = `
-      <button class="btn btn-primary" id="submit-s6-step2" ${ready2 ? '' : 'disabled'}>提交拆句结果</button>
-      <button class="btn btn-secondary" id="back-s6-step1">返回第一步</button>
-    `;
-  } else {
-    actionsHtml = `${renderNextButton(stage)}${renderPrevButton()}`;
-  }
-
-  els.mainContent.innerHTML = `
-    ${renderHeaderBar(stage, 'practice')}
-    <div class="card">
-      ${renderProgressHeader(stage)}
-      ${stepperHtml}
-      ${bodyHtml}
-      ${renderAccordions(q)}
-      ${feedbackHtml}
-      <div class="action-row">${actionsHtml}</div>
-    </div>
-  `;
-
-  document.getElementById('toggle-lesson-btn')?.addEventListener('click', () => {
-    state.view = 'lesson';
-    renderAll();
-  });
-  bindAccordions();
-  bindPrevNext(stage);
-
-  if (qs.step === 1) {
-    bindBrushEvents(tokens, qs, false, renderAll);
-    els.mainContent.querySelectorAll('[data-pattern]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        qs.pattern = btn.dataset.pattern;
-        qs.step1Checked = false;
-        renderAll();
-      });
-    });
-    document.getElementById('submit-s6-step1')?.addEventListener('click', () => {
-      const expSubj = wordListToIndices(tokens, q.subjectWords);
-      const expPred = wordListToIndices(tokens, q.predicateWords);
-      const gotSubj = Object.entries(qs.marks).filter(([, v]) => v === 'subj').map(([k]) => Number(k));
-      const gotPred = Object.entries(qs.marks).filter(([, v]) => v === 'pred').map(([k]) => Number(k));
-      const ok = arraysEqualAsSets(gotSubj, expSubj) && arraysEqualAsSets(gotPred, expPred) && qs.pattern === q.pattern;
-      qs.step1Checked = true;
-      qs.step1Correct = ok;
-      if (ok) {
-        qs.step = 2;
-      }
-      renderAll();
-    });
-    document.getElementById('skip-to-step2')?.addEventListener('click', () => {
-      qs.step = 2;
-      renderAll();
-    });
-  } else {
-    els.mainContent.querySelectorAll('[data-mod-type]').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        qs.modSelections[Number(sel.dataset.modType)].type = sel.value;
-        updateSubmitBtnState('submit-s6-step2', qs.modSelections.every((s) => s.type && s.target));
-      });
-    });
-    els.mainContent.querySelectorAll('[data-mod-target]').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        qs.modSelections[Number(sel.dataset.modTarget)].target = sel.value;
-        updateSubmitBtnState('submit-s6-step2', qs.modSelections.every((s) => s.type && s.target));
-      });
-    });
-    document.getElementById('back-s6-step1')?.addEventListener('click', () => {
-      qs.step = 1;
-      renderAll();
-    });
-    document.getElementById('submit-s6-step2')?.addEventListener('click', () => {
-      const modsOk = q.modifiers.every((m, idx) => {
-        const s = qs.modSelections[idx];
-        return s.type === m.typeAnswer && s.target === m.targetAnswer;
-      });
-      const ok = qs.step1Correct && modsOk;
-      qs.submitted = true;
-      qs.isCorrect = ok;
-      state.roundResults[q.id] = ok;
-      renderAll();
-    });
-  }
+  bindSpeakButtons();
 }
 
 /* ======================== 总渲染入口 ======================== */
-function renderAll() {
-  renderSidebar();
-  const stage = getCurrentStage();
-  if (state.view === 'lesson') {
-    renderLessonView(stage);
-    return;
-  }
-  if (state.view === 'summary') {
-    renderSummaryView(stage);
-    return;
-  }
-  const q = getCurrentQuestion();
-  if (stage.mode === 'sentence-check') {
-    renderStage1(stage, q);
-  } else if (stage.mode === 'single-choice') {
-    renderSingleChoiceStage(stage, q);
-  } else if (stage.mode === 'component-mod') {
-    renderStage3(stage, q);
-  } else if (stage.mode === 'full-analysis') {
-    renderStage6(stage, q);
+function render() {
+  updateTopbar();
+  if (state.tab === 'home') return renderHome();
+  if (state.tab === 'map') return renderMap();
+  if (state.tab === 'mistakes') return renderMistakes();
+  if (state.tab === 'profile') return renderProfile();
+  if (state.tab === 'lesson') {
+    const lesson = findLesson(state.activeLessonId);
+    if (state.step === 'scene') return renderSceneStep(lesson);
+    if (state.step === 'bridge') return renderBridgeStep(lesson);
+    if (state.step === 'practice') return renderPracticeStep(lesson);
+    return renderSummaryStep(lesson);
   }
 }
 
-/* ======================== 事件绑定与启动 ======================== */
-els.menuToggle.addEventListener('click', () => {
-  els.sidebar.classList.toggle('open');
-  els.sidebarBackdrop.classList.toggle('open');
+/* ======================== 全局事件绑定 ======================== */
+document.querySelectorAll('.nav-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.tab = btn.dataset.tab;
+    state.isMistakeMode = false;
+    render();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  });
 });
 
-els.sidebarBackdrop.addEventListener('click', closeMobileSidebar);
-
-els.brandHome.addEventListener('click', (e) => {
+document.getElementById('brand-home')?.addEventListener('click', (e) => {
   e.preventDefault();
-  selectStage(0, 'practice');
+  state.tab = 'home';
+  state.isMistakeMode = false;
+  render();
 });
 
-els.resetProgressBtn.addEventListener('click', () => {
-  if (window.confirm('确定要重置全部 6 关的通关进度和正确率记录吗？')) {
+document.getElementById('reset-btn')?.addEventListener('click', () => {
+  if (window.confirm('确定要清空全部学习记录、徽章与错题本吗？')) {
     localStorage.removeItem(STORAGE_KEY);
-    state.progress = { currentStageIdx: 0, stages: {} };
-    selectStage(0, 'practice');
+    state.progress = defaultProgress();
+    state.tab = 'home';
+    state.isMistakeMode = false;
+    render();
   }
 });
 
-// 初始化启动
-state.stageIdx = Math.min(state.progress.currentStageIdx || 0, STAGES.length - 1);
-state.qState = createInitialQState(STAGES[state.stageIdx], STAGES[state.stageIdx].questions[0]);
-renderAll();
+render();
