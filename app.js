@@ -1,6 +1,14 @@
-import { MVP_LESSONS, WORLDS, MASTERY_LABELS } from './data.js';
+import { ALL_LESSONS, WORLDS, WORLD_BADGES, MASTERY_LABELS } from './data.js';
 
 const STORAGE_KEY = 'zero_base_grammar_v2';
+
+const LEGACY_MAP = {
+  'mvp-1': 'l-01',
+  'mvp-2': 'l-07',
+  'mvp-3': 'l-10',
+  'mvp-4': 'l-06',
+  'mvp-5': 'l-11',
+};
 
 /* ======================== 工具函数 ======================== */
 function esc(str) {
@@ -42,37 +50,59 @@ function speakIconSvg() {
   return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`;
 }
 
-/* ======================== 状态管理 ======================== */
+/* ======================== 状态管理与旧进度迁移 ======================== */
 function defaultProgress() {
   return {
     xp: 0,
     studyDays: [],
-    lastLessonId: 'mvp-1',
-    lessons: {}, // { [id]: { mastery: 0..4, bestScore: number, completedCount: number } }
-    mistakes: [], // [{ lessonId, exerciseId, errorType, zhHint, answerText }]
+    lastLessonId: 'l-01',
+    lessons: {},
+    mistakes: [],
     badges: [],
-    completedSentences: [], // [{ en, zh }]
+    completedSentences: [],
   };
+}
+
+function migrateLegacyProgress(p) {
+  if (!p.lessons) p.lessons = {};
+  for (const [oldId, newId] of Object.entries(LEGACY_MAP)) {
+    if (p.lessons[oldId] && !p.lessons[newId]) {
+      p.lessons[newId] = p.lessons[oldId];
+      delete p.lessons[oldId];
+    }
+  }
+  if (LEGACY_MAP[p.lastLessonId]) {
+    p.lastLessonId = LEGACY_MAP[p.lastLessonId];
+  }
+  if (!findLesson(p.lastLessonId, true)) {
+    p.lastLessonId = 'l-01';
+  }
+  if (Array.isArray(p.mistakes)) {
+    p.mistakes = p.mistakes.map((m) => ({
+      ...m,
+      lessonId: LEGACY_MAP[m.lessonId] || m.lessonId,
+    }));
+  }
+  return p;
 }
 
 function loadProgress() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultProgress();
-    return { ...defaultProgress(), ...JSON.parse(raw) };
+    return migrateLegacyProgress({ ...defaultProgress(), ...JSON.parse(raw) });
   } catch {
     return defaultProgress();
   }
 }
 
 const state = {
-  tab: 'home', // 'home' | 'map' | 'mistakes' | 'profile' | 'lesson'
+  tab: 'home',
   progress: loadProgress(),
-  // 单关学习态
   activeLessonId: null,
   isMistakeMode: false,
   mistakeQueue: [],
-  step: 'scene', // 'scene' | 'bridge' | 'practice' | 'summary'
+  step: 'scene',
   exIdx: 0,
   exState: null,
   roundCorrect: 0,
@@ -103,8 +133,13 @@ function addXp(amount) {
   updateTopbar();
 }
 
-function findLesson(id) {
-  return MVP_LESSONS.find((l) => l.id === id) || MVP_LESSONS[0];
+function findLesson(id, strict = false) {
+  const found = ALL_LESSONS.find((l) => l.id === id);
+  return found || (strict ? null : ALL_LESSONS[0]);
+}
+
+function getWorldByLessonId(lessonId) {
+  return WORLDS.find((w) => w.levels.some((lv) => lv.lessonId === lessonId)) || WORLDS[0];
 }
 
 function getExercisePool() {
@@ -112,17 +147,34 @@ function getExercisePool() {
   return findLesson(state.activeLessonId).exercises;
 }
 
-function newExState(ex) {
+function newExState() {
   return {
-    attempts: 0, // 0=未答, 1=错1次(给提示), 2=错2次(重新讲解)
-    status: 'idle', // 'idle' | 'ok' | 'hint' | 'teach'
+    attempts: 0,
+    status: 'idle',
     selected: null,
     inputVal: '',
-    // order 题用索引管理，避免重复词冲突
     pickedIndices: [],
     diagChecks: [],
     showChips: false,
   };
+}
+
+function checkWorldBadges() {
+  let unlockedAll = true;
+  for (const w of WORLDS) {
+    const done = w.levels.every((lv) => (state.progress.lessons[lv.lessonId]?.mastery ?? 0) >= 3);
+    if (done) {
+      const b = WORLD_BADGES.find((x) => x.worldId === w.id);
+      if (b && !state.progress.badges.includes(b.id)) {
+        state.progress.badges.push(b.id);
+      }
+    } else {
+      unlockedAll = false;
+    }
+  }
+  if (unlockedAll && !state.progress.badges.includes('bw-all')) {
+    state.progress.badges.push('bw-all');
+  }
 }
 
 function addMistake(lessonId, ex) {
@@ -172,17 +224,17 @@ function updateTopbar() {
 
 /* ======================== 启动关卡 ======================== */
 function startLesson(lessonId) {
+  const lesson = findLesson(lessonId);
   state.tab = 'lesson';
-  state.activeLessonId = lessonId;
+  state.activeLessonId = lesson.id;
   state.isMistakeMode = false;
   state.step = 'scene';
   state.exIdx = 0;
   state.roundCorrect = 0;
   state.roundFirstTryCorrect = 0;
   state.roundXp = 0;
-  const lesson = findLesson(lessonId);
-  state.exState = newExState(lesson.exercises[0]);
-  state.progress.lastLessonId = lessonId;
+  state.exState = newExState();
+  state.progress.lastLessonId = lesson.id;
   recordStudyDay();
   saveProgress();
   render();
@@ -192,7 +244,7 @@ function startLesson(lessonId) {
 function startMistakePractice() {
   const queue = [];
   for (const m of state.progress.mistakes) {
-    const lesson = MVP_LESSONS.find((l) => l.id === m.lessonId);
+    const lesson = ALL_LESSONS.find((l) => l.id === m.lessonId);
     const ex = lesson?.exercises.find((e) => e.id === m.exerciseId);
     if (ex) queue.push({ ...ex, _lessonId: m.lessonId });
   }
@@ -206,26 +258,28 @@ function startMistakePractice() {
   state.roundCorrect = 0;
   state.roundFirstTryCorrect = 0;
   state.roundXp = 0;
-  state.exState = newExState(queue[0]);
+  state.exState = newExState();
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 /* ======================== 视图 1：今日学习 ======================== */
 function renderHome() {
-  const nextLesson = MVP_LESSONS.find((l) => {
+  const nextLesson = ALL_LESSONS.find((l) => {
     const rec = state.progress.lessons[l.id];
     return !rec || rec.mastery < 3;
   }) || findLesson(state.progress.lastLessonId);
 
-  const masteredCount = MVP_LESSONS.filter((l) => (state.progress.lessons[l.id]?.mastery ?? 0) >= 3).length;
-  const totalPct = Math.round((masteredCount / MVP_LESSONS.length) * 100);
+  const curWorld = getWorldByLessonId(nextLesson.id);
+  const masteredCount = ALL_LESSONS.filter((l) => (state.progress.lessons[l.id]?.mastery ?? 0) >= 3).length;
+  const totalPct = Math.round((masteredCount / ALL_LESSONS.length) * 100);
   const isReturning = state.progress.xp > 0;
   const greeting = isReturning
-    ? `欢迎回来！上次停在「${nextLesson.title}」，今天花 ${nextLesson.estMinutes} 分钟轻松推进吧。`
-    : '不用背语法术语！每关先看生活场景 + 中文桥接，再做 6 道小练习。';
+    ? `欢迎回来！上次推进到「第 ${nextLesson.num} 关 · ${nextLesson.title}」，今天花 ${nextLesson.estMinutes} 分钟继续吧。`
+    : '8 大世界 · 40 关全部开放！每关先看生活场景 + 中文桥接，再做 6 道递进小题。';
 
-  const mvpRowsHtml = MVP_LESSONS.map((l) => {
+  const curWorldLessons = curWorld.levels.map((lv) => findLesson(lv.lessonId));
+  const worldRowsHtml = curWorldLessons.map((l) => {
     const rec = state.progress.lessons[l.id];
     const mIdx = rec ? rec.mastery : 0;
     const mInfo = MASTERY_LABELS[mIdx];
@@ -256,17 +310,17 @@ function renderHome() {
 
     <section class="hero-card">
       <div>
-        <div class="hero-kicker">今日目标 · MVP 第 ${nextLesson.num} 关</div>
+        <div class="hero-kicker">${esc(curWorld.code)} · 第 ${nextLesson.num} 关</div>
         <h2 class="hero-title">${esc(nextLesson.title)}</h2>
         <p class="hero-desc">${esc(nextLesson.scene.goal)}</p>
         <div class="hero-progress-wrap">
           <div class="progress-track"><div class="progress-fill" style="width:${totalPct}%"></div></div>
-          <div class="hero-progress-text">第一阶段进度：已掌握 ${masteredCount} / ${MVP_LESSONS.length} 关（${totalPct}%）</div>
+          <div class="hero-progress-text">总进度：已掌握 ${masteredCount} / ${ALL_LESSONS.length} 关（${totalPct}%）</div>
         </div>
       </div>
       <div class="hero-cta-box">
         <button type="button" class="btn btn-primary" id="hero-start-btn" style="padding:12px 26px;font-size:15.5px;">
-          ${isReturning ? '继续今天的学习 →' : '开始第一关 →'}
+          ${isReturning ? '继续今天的学习 →' : '开始第 01 关 →'}
         </button>
         <span class="hero-time">预计 ${nextLesson.estMinutes} 分钟 · 6 道递进小题</span>
       </div>
@@ -276,7 +330,7 @@ function renderHome() {
       <button type="button" class="quick-card" data-goto-tab="map">
         <span class="quick-icon">🗺️</span>
         <div class="quick-title">8 大世界地图</div>
-        <div class="quick-meta">40 关完整语法路线</div>
+        <div class="quick-meta">40 关已全部开放</div>
       </button>
       <button type="button" class="quick-card" data-goto-tab="mistakes">
         <span class="quick-icon">🔁</span>
@@ -291,15 +345,15 @@ function renderHome() {
       <button type="button" class="quick-card" data-goto-tab="profile">
         <span class="quick-icon">🏅</span>
         <div class="quick-title">成长档案</div>
-        <div class="quick-meta">已获 ${state.progress.badges.length} / ${MVP_LESSONS.length} 枚徽章</div>
+        <div class="quick-meta">已获 ${state.progress.badges.length} / ${WORLD_BADGES.length} 枚徽章</div>
       </button>
     </section>
 
     <div class="section-head">
-      <h2 class="section-title">第一阶段 · 5 个核心入门关（已开放）</h2>
-      <span class="section-sub">打通“会说简单句”的最后一道坎</span>
+      <h2 class="section-title">当前世界：${esc(curWorld.code)} · ${esc(curWorld.title)}</h2>
+      <button type="button" class="text-btn" data-goto-tab="map" style="color:var(--accent);font-weight:600;">查看全部 40 关 →</button>
     </div>
-    <div class="mvp-list">${mvpRowsHtml}</div>
+    <div class="mvp-list">${worldRowsHtml}</div>
   `;
 
   document.getElementById('hero-start-btn')?.addEventListener('click', () => startLesson(nextLesson.id));
@@ -318,44 +372,33 @@ function renderHome() {
   });
 }
 
-/* ======================== 视图 2：闯关地图 ======================== */
+/* ======================== 视图 2：闯关地图（40 关全部解锁） ======================== */
 function renderMap() {
   const worldsHtml = WORLDS.map((w) => {
-    const hasLive = w.levels.some((lv) => Boolean(lv.lessonId));
+    const doneInWorld = w.levels.filter((lv) => (state.progress.lessons[lv.lessonId]?.mastery ?? 0) >= 3).length;
     const levelsHtml = w.levels.map((lv) => {
-      if (lv.lessonId) {
-        const rec = state.progress.lessons[lv.lessonId];
-        const mInfo = MASTERY_LABELS[rec ? rec.mastery : 0];
-        return `
-          <button type="button" class="level-chip unlocked" data-start-lesson="${lv.lessonId}">
-            <span class="level-chip-left">
-              <span class="level-idx">${lv.num}</span>
-              <span class="level-name">${esc(lv.name)}</span>
-            </span>
-            <span class="mastery-pill ${mInfo.cls}" style="font-size:11px;padding:1px 7px;">${mInfo.label}</span>
-          </button>
-        `;
-      }
+      const rec = state.progress.lessons[lv.lessonId];
+      const mInfo = MASTERY_LABELS[rec ? rec.mastery : 0];
       return `
-        <div class="level-chip">
+        <button type="button" class="level-chip unlocked" data-start-lesson="${lv.lessonId}">
           <span class="level-chip-left">
             <span class="level-idx">${lv.num}</span>
             <span class="level-name">${esc(lv.name)}</span>
           </span>
-          <span class="level-struct">${esc(lv.struct)} · 规划中</span>
-        </div>
+          <span class="mastery-pill ${mInfo.cls}" style="font-size:11px;padding:1px 7px;">${mInfo.label}</span>
+        </button>
       `;
     }).join('');
 
     return `
-      <div class="world-card ${hasLive ? 'active-world' : ''}">
+      <div class="world-card active-world">
         <div class="world-header">
           <div>
             <div class="world-code">${esc(w.code)}</div>
             <h3 class="world-title">${esc(w.title)}</h3>
             <p class="world-goal">${esc(w.goal)}</p>
           </div>
-          <span class="world-tag ${hasLive ? 'live' : ''}">${hasLive ? 'MVP 已开放' : '后续扩展'}</span>
+          <span class="world-tag live">${doneInWorld} / ${w.levels.length} 关</span>
         </div>
         <div class="level-list">${levelsHtml}</div>
       </div>
@@ -364,8 +407,8 @@ function renderMap() {
 
   mainEl.innerHTML = `
     <div class="welcome-banner">
-      <h1 class="welcome-title">英语语法冒险地图</h1>
-      <p class="welcome-sub">8 大世界 · 40 个核心关卡，先通关高亮开放的 5 个入门核心关，再逐步解锁完整体系。</p>
+      <h1 class="welcome-title">英语语法冒险地图（40 关全开放）</h1>
+      <p class="welcome-sub">8 大世界 · 40 个核心关卡 · 240 道零基础递进练习，任意关卡点击即可开始学习。</p>
     </div>
     <div class="world-grid">${worldsHtml}</div>
   `;
@@ -426,14 +469,15 @@ function renderMistakes() {
 
 /* ======================== 视图 4：成长档案 ======================== */
 function renderProfile() {
-  const mastered = MVP_LESSONS.filter((l) => (state.progress.lessons[l.id]?.mastery ?? 0) >= 3).length;
-  const badgesHtml = MVP_LESSONS.map((l) => {
-    const unlocked = state.progress.badges.includes(l.badge.id);
+  checkWorldBadges();
+  const mastered = ALL_LESSONS.filter((l) => (state.progress.lessons[l.id]?.mastery ?? 0) >= 3).length;
+  const badgesHtml = WORLD_BADGES.map((b) => {
+    const unlocked = state.progress.badges.includes(b.id);
     return `
       <div class="badge-card ${unlocked ? '' : 'locked'}">
-        <div class="badge-emoji">${l.badge.emoji}</div>
-        <div class="badge-name">${esc(l.badge.name)}</div>
-        <div class="badge-desc">${esc(l.badge.desc)}</div>
+        <div class="badge-emoji">${b.emoji}</div>
+        <div class="badge-name">${esc(b.name)}</div>
+        <div class="badge-desc">${esc(b.desc)}</div>
       </div>
     `;
   }).join('');
@@ -459,7 +503,7 @@ function renderProfile() {
 
     <div class="stats-grid">
       <div class="stat-card">
-        <div class="stat-num">${mastered}</div>
+        <div class="stat-num">${mastered} / ${ALL_LESSONS.length}</div>
         <div class="stat-label">已掌握关卡</div>
       </div>
       <div class="stat-card">
@@ -477,8 +521,8 @@ function renderProfile() {
     </div>
 
     <div class="section-head">
-      <h2 class="section-title">能力徽章墙</h2>
-      <span class="section-sub">已点亮 ${state.progress.badges.length} / ${MVP_LESSONS.length} 枚</span>
+      <h2 class="section-title">世界通关徽章墙</h2>
+      <span class="section-sub">已点亮 ${state.progress.badges.length} / ${WORLD_BADGES.length} 枚</span>
     </div>
     <div class="badge-grid">${badgesHtml}</div>
 
@@ -499,7 +543,7 @@ function bindSpeakButtons() {
 }
 
 /* ======================== 单关教学引擎 ======================== */
-function renderLessonHeader(lesson) {
+function renderLessonHeader() {
   if (state.isMistakeMode) {
     return `
       <div class="lesson-topbar">
@@ -525,7 +569,7 @@ function renderLessonHeader(lesson) {
 
   return `
     <div class="lesson-topbar">
-      <button type="button" class="btn-ghost" id="exit-lesson-btn">← 返回首页</button>
+      <button type="button" class="btn-ghost" id="exit-lesson-btn">← 返回地图</button>
       <div class="stage-dots">${pills}</div>
     </div>
   `;
@@ -553,9 +597,9 @@ function renderSceneStep(lesson) {
   `).join('');
 
   mainEl.innerHTML = `
-    ${renderLessonHeader(lesson)}
+    ${renderLessonHeader()}
     <div class="card">
-      <div class="scene-kicker">MVP 第 ${lesson.num} 关 · ${esc(lesson.grammarTag)}</div>
+      <div class="scene-kicker">第 ${lesson.num} / 40 关 · ${esc(lesson.grammarTag)}</div>
       <h1 class="scene-title">${esc(lesson.scene.heading)}</h1>
       <p class="scene-desc">${esc(lesson.scene.desc)}</p>
       <div class="scene-goal-box">🎯 ${esc(lesson.scene.goal)}</div>
@@ -572,7 +616,7 @@ function renderSceneStep(lesson) {
     </div>
   `;
 
-  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'home'; render(); });
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'map'; render(); });
   document.getElementById('to-bridge-btn')?.addEventListener('click', () => {
     state.step = 'bridge';
     render();
@@ -592,9 +636,9 @@ function renderBridgeStep(lesson) {
   `).join('');
 
   mainEl.innerHTML = `
-    ${renderLessonHeader(lesson)}
+    ${renderLessonHeader()}
     <div class="card">
-      <div class="scene-kicker">四步中文桥接 · 1 分钟看懂结构</div>
+      <div class="scene-kicker">四步中文桥接 · 第 ${lesson.num} 关</div>
       <h1 class="scene-title">${esc(lesson.title)}</h1>
 
       <div class="bridge-steps">
@@ -629,13 +673,13 @@ function renderBridgeStep(lesson) {
     </div>
   `;
 
-  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'home'; render(); });
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'map'; render(); });
   document.getElementById('back-scene-btn')?.addEventListener('click', () => { state.step = 'scene'; render(); });
   document.getElementById('to-practice-btn')?.addEventListener('click', () => {
-    addXp(10); // 完成讲解获得 +10 XP
+    addXp(10);
     state.step = 'practice';
     state.exIdx = 0;
-    state.exState = newExState(lesson.exercises[0]);
+    state.exState = newExState();
     render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
@@ -663,7 +707,7 @@ function diagnoseCompose(userVal, ex) {
   }
   if (checks.verb) {
     const ok = checks.verb.some((w) => words.includes(w));
-    results.push({ label: ok ? '✓ 动词正确' : '检查动词', ok });
+    results.push({ label: ok ? '✓ 动词/连词正确' : '检查动词/连词', ok });
   }
   if (checks.article) {
     const ok = checks.article.some((w) => words.includes(w));
@@ -671,12 +715,12 @@ function diagnoseCompose(userVal, ex) {
   }
   if (checks.object) {
     const ok = checks.object.some((w) => words.includes(w));
-    results.push({ label: ok ? '✓ 宾语/表语正确' : '检查核心词拼写', ok });
+    results.push({ label: ok ? '✓ 核心词正确' : '检查核心词拼写', ok });
   }
   return results;
 }
 
-function renderPracticeStep(lesson) {
+function renderPracticeStep() {
   const pool = getExercisePool();
   const ex = pool[state.exIdx];
   const es = state.exState;
@@ -701,7 +745,7 @@ function renderPracticeStep(lesson) {
       <div class="q-sentence-box">
         <span>${displayBefore}<span class="blank-slot">${es.inputVal ? esc(es.inputVal) : '&nbsp;'}</span>${displayAfter}</span>
       </div>
-      <input type="text" class="fill-input" id="fill-input" value="${esc(es.inputVal)}" placeholder="${esc(ex.placeholder || '请输入单词')}" autocomplete="off" ${locked ? 'disabled' : ''} />
+      <input type="text" class="fill-input" id="fill-input" value="${esc(es.inputVal)}" placeholder="${esc(ex.placeholder || '请输入对应的英文词')}" autocomplete="off" ${locked ? 'disabled' : ''} />
     `;
   } else if (ex.type === 'order') {
     const placedHtml = es.pickedIndices.length
@@ -727,7 +771,6 @@ function renderPracticeStep(lesson) {
     `;
   }
 
-  // 三级温和反馈卡片
   let feedbackHtml = '';
   if (es.status === 'ok') {
     feedbackHtml = `
@@ -767,7 +810,7 @@ function renderPracticeStep(lesson) {
     : `<button type="button" class="btn btn-primary" id="check-ex-btn" ${canCheck ? '' : 'disabled'}>检查答案</button>`;
 
   mainEl.innerHTML = `
-    ${renderLessonHeader(lesson)}
+    ${renderLessonHeader()}
     <div class="card">
       <div class="progress-track" style="margin-bottom:14px;"><div class="progress-fill" style="width:${pct}%"></div></div>
       <div class="q-header-row">
@@ -788,11 +831,10 @@ function renderPracticeStep(lesson) {
   `;
 
   document.getElementById('exit-lesson-btn')?.addEventListener('click', () => {
-    state.tab = state.isMistakeMode ? 'mistakes' : 'home';
+    state.tab = state.isMistakeMode ? 'mistakes' : 'map';
     render();
   });
 
-  // 选项点击
   mainEl.querySelectorAll('[data-opt]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (locked) return;
@@ -802,7 +844,6 @@ function renderPracticeStep(lesson) {
     });
   });
 
-  // 输入框实时同步
   const fillInput = document.getElementById('fill-input');
   if (fillInput) {
     fillInput.addEventListener('input', () => {
@@ -811,7 +852,7 @@ function renderPracticeStep(lesson) {
       if (btn) btn.disabled = !es.inputVal.trim();
     });
     fillInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex, pool);
+      if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex);
     });
   }
   const composeInput = document.getElementById('compose-input');
@@ -822,7 +863,7 @@ function renderPracticeStep(lesson) {
       if (btn) btn.disabled = !es.inputVal.trim();
     });
     composeInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex, pool);
+      if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex);
     });
   }
   document.getElementById('toggle-chips-btn')?.addEventListener('click', () => {
@@ -830,7 +871,6 @@ function renderPracticeStep(lesson) {
     render();
   });
 
-  // 排语序点击
   mainEl.querySelectorAll('[data-pick-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (locked) return;
@@ -851,12 +891,11 @@ function renderPracticeStep(lesson) {
     render();
   });
 
-  // 检查与下一题
-  document.getElementById('check-ex-btn')?.addEventListener('click', () => checkExercise(ex, pool));
+  document.getElementById('check-ex-btn')?.addEventListener('click', () => checkExercise(ex));
   document.getElementById('next-ex-btn')?.addEventListener('click', () => {
     if (state.exIdx < pool.length - 1) {
       state.exIdx++;
-      state.exState = newExState(pool[state.exIdx]);
+      state.exState = newExState();
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
@@ -886,9 +925,7 @@ function checkExercise(ex) {
   if (correct) {
     es.status = 'ok';
     state.roundCorrect++;
-    if (es.attempts === 0) {
-      state.roundFirstTryCorrect++;
-    }
+    if (es.attempts === 0) state.roundFirstTryCorrect++;
     removeMistake(ex.id);
     addXp(ex.type === 'compose' ? 20 : 10);
   } else {
@@ -926,14 +963,12 @@ function completeRound() {
     completedCount: prev.completedCount + 1,
   };
 
-  if (!state.progress.badges.includes(lesson.badge.id)) {
-    state.progress.badges.push(lesson.badge.id);
-  }
   for (const t of lesson.takeaways) {
     if (!state.progress.completedSentences.some((s) => s.en === t.en)) {
       state.progress.completedSentences.push(t);
     }
   }
+  checkWorldBadges();
   recordStudyDay();
   saveProgress();
   updateTopbar();
@@ -946,8 +981,8 @@ function completeRound() {
 function renderSummaryStep(lesson) {
   const rec = state.progress.lessons[lesson.id];
   const mInfo = MASTERY_LABELS[rec ? rec.mastery : 1];
-  const idx = MVP_LESSONS.findIndex((l) => l.id === lesson.id);
-  const nextLesson = idx < MVP_LESSONS.length - 1 ? MVP_LESSONS[idx + 1] : null;
+  const idx = ALL_LESSONS.findIndex((l) => l.id === lesson.id);
+  const nextLesson = idx < ALL_LESSONS.length - 1 ? ALL_LESSONS[idx + 1] : null;
 
   const takeawaysHtml = lesson.takeaways.map((t) => `
     <div class="takeaway-item">
@@ -960,12 +995,11 @@ function renderSummaryStep(lesson) {
   `).join('');
 
   mainEl.innerHTML = `
-    ${renderLessonHeader(lesson)}
+    ${renderLessonHeader()}
     <div class="card">
       <div class="summary-hero">
-        <div class="summary-badge-icon">${lesson.badge.emoji}</div>
-        <h1 class="summary-title">恭喜完成「${esc(lesson.title)}」</h1>
-        <div style="font-size:14px;color:var(--text-secondary);">点亮徽章：<strong>${esc(lesson.badge.name)}</strong> · ${esc(lesson.badge.desc)}</div>
+        <div class="summary-badge-icon">${nextLesson ? '🎉' : '👑'}</div>
+        <h1 class="summary-title">恭喜完成第 ${lesson.num} 关「${esc(lesson.title)}」</h1>
         <div class="summary-stats">
           <span class="stat-chip">本关掌握度：<span class="mastery-pill ${mInfo.cls}">${mInfo.label}</span></span>
           <span class="stat-chip">本次获得：+${state.roundXp} XP</span>
@@ -979,13 +1013,13 @@ function renderSummaryStep(lesson) {
       <div class="action-row" style="justify-content:center;">
         <button type="button" class="btn btn-secondary" id="summary-retry-btn">再刷一遍巩固</button>
         ${nextLesson
-          ? `<button type="button" class="btn btn-primary" id="summary-next-btn">进入下一关：${esc(nextLesson.title)} →</button>`
-          : `<button type="button" class="btn btn-primary" id="summary-profile-btn">查看我的成长档案 →</button>`}
+          ? `<button type="button" class="btn btn-primary" id="summary-next-btn">进入第 ${nextLesson.num} 关：${esc(nextLesson.title)} →</button>`
+          : `<button type="button" class="btn btn-primary" id="summary-profile-btn">查看我的毕业档案 →</button>`}
       </div>
     </div>
   `;
 
-  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'home'; render(); });
+  document.getElementById('exit-lesson-btn')?.addEventListener('click', () => { state.tab = 'map'; render(); });
   document.getElementById('summary-retry-btn')?.addEventListener('click', () => startLesson(lesson.id));
   document.getElementById('summary-next-btn')?.addEventListener('click', () => startLesson(nextLesson.id));
   document.getElementById('summary-profile-btn')?.addEventListener('click', () => {
@@ -1006,7 +1040,7 @@ function render() {
     const lesson = findLesson(state.activeLessonId);
     if (state.step === 'scene') return renderSceneStep(lesson);
     if (state.step === 'bridge') return renderBridgeStep(lesson);
-    if (state.step === 'practice') return renderPracticeStep(lesson);
+    if (state.step === 'practice') return renderPracticeStep();
     return renderSummaryStep(lesson);
   }
 }
