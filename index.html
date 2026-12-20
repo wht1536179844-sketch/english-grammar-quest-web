@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>英语基础语法 · 六关闯关练习系统</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menu-toggle" class="icon-btn mobile-only" aria-label="展开学习路线">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <a href="./" class="brand" id="brand-home">
+          <span class="brand-badge">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            </svg>
+          </span>
+          <span class="brand-title">英语学习中心</span>
+        </a>
+        <span class="topbar-divider"></span>
+        <span class="topbar-subtitle">基础语法 · 精读拆句六关</span>
+      </div>
+      <div class="topbar-right">
+        <div class="overall-progress">
+          <span>已完成</span>
+          <strong id="completed-count">0</strong>
+          <span>/ 6 关</span>
+        </div>
+        <button id="reset-progress-btn" class="text-btn muted-btn" title="重置全部学习进度">重置进度</button>
+      </div>
+    </header>
+
+    <!-- 主体布局 -->
+    <div class="layout-body">
+      <!-- 侧边栏遮罩（移动端） -->
+      <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+      <!-- 左侧学习路线导航 -->
+      <aside id="sidebar" class="sidebar" aria-label="学习路线">
+        <div class="sidebar-section">
+          <div class="sidebar-heading">学习路线</div>
+          <nav id="stage-nav" class="stage-nav"></nav>
+        </div>
+
+        <div class="sidebar-section sidebar-footer-panel">
+          <div class="sidebar-heading">正式通关</div>
+          <div id="mastery-card" class="mastery-card">
+            <div class="mastery-title" id="mastery-title">完成 6 关掌握拆句</div>
+            <p class="mastery-desc" id="mastery-desc">从成句判断、五大基本句型到长难句分层拆解，按顺序完成练习即可记录通关状态。</p>
+            <div class="mastery-bar-track">
+              <div class="mastery-bar-fill" id="mastery-bar-fill" style="width: 0%;"></div>
+            </div>
+            <div class="mastery-meta" id="mastery-meta">当前进度 0% · 平均正确率 —</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧主工作区 -->
+      <main class="workspace" id="workspace">
+        <div class="workspace-inner" id="main-content"></div>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
