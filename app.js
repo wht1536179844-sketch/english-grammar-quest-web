@@ -276,7 +276,7 @@ function renderHome() {
   const isReturning = state.progress.xp > 0;
   const greeting = isReturning
     ? `欢迎回来！上次推进到「第 ${nextLesson.num} 关 · ${nextLesson.title}」，今天花 ${nextLesson.estMinutes} 分钟继续吧。`
-    : '8 大世界 · 40 关全部开放！每关先看生活场景 + 中文桥接，再做 6 道递进小题。';
+    : '10 大世界 · 50 关全部开放！零基础可从 01 关起步，备考四级可直接点击下方「四级阅读专场」。';
 
   const curWorldLessons = curWorld.levels.map((lv) => findLesson(lv.lessonId));
   const worldRowsHtml = curWorldLessons.map((l) => {
@@ -327,20 +327,20 @@ function renderHome() {
     </section>
 
     <section class="quick-grid">
+      <button type="button" class="quick-card" data-start-lesson="l-41" style="border-color:var(--accent-border);background:var(--accent-soft);">
+        <span class="quick-icon">🎯</span>
+        <div class="quick-title" style="color:var(--accent);">四级阅读专场</div>
+        <div class="quick-meta">41–50 关 · 一键直达</div>
+      </button>
       <button type="button" class="quick-card" data-goto-tab="map">
         <span class="quick-icon">🗺️</span>
-        <div class="quick-title">8 大世界地图</div>
-        <div class="quick-meta">40 关已全部开放</div>
+        <div class="quick-title">10 大世界地图</div>
+        <div class="quick-meta">50 关已全部开放</div>
       </button>
       <button type="button" class="quick-card" data-goto-tab="mistakes">
         <span class="quick-icon">🔁</span>
         <div class="quick-title">错题复习本</div>
         <div class="quick-meta">${state.progress.mistakes.length} 道待巩固题目</div>
-      </button>
-      <button type="button" class="quick-card" id="quick-review-btn">
-        <span class="quick-icon">🔊</span>
-        <div class="quick-title">句子跟读清单</div>
-        <div class="quick-meta">已学会 ${state.progress.completedSentences.length} 句表达</div>
       </button>
       <button type="button" class="quick-card" data-goto-tab="profile">
         <span class="quick-icon">🏅</span>
@@ -351,7 +351,7 @@ function renderHome() {
 
     <div class="section-head">
       <h2 class="section-title">当前世界：${esc(curWorld.code)} · ${esc(curWorld.title)}</h2>
-      <button type="button" class="text-btn" data-goto-tab="map" style="color:var(--accent);font-weight:600;">查看全部 40 关 →</button>
+      <button type="button" class="text-btn" data-goto-tab="map" style="color:var(--accent);font-weight:600;">查看全部 ${ALL_LESSONS.length} 关 →</button>
     </div>
     <div class="mvp-list">${worldRowsHtml}</div>
   `;
@@ -407,8 +407,8 @@ function renderMap() {
 
   mainEl.innerHTML = `
     <div class="welcome-banner">
-      <h1 class="welcome-title">英语语法冒险地图（40 关全开放）</h1>
-      <p class="welcome-sub">8 大世界 · 40 个核心关卡 · 240 道零基础递进练习，任意关卡点击即可开始学习。</p>
+      <h1 class="welcome-title">英语语法冒险地图（${ALL_LESSONS.length} 关全开放）</h1>
+      <p class="welcome-sub">10 大世界 · 50 个核心关卡 · 300 道递进练习（含 41–50 关四级阅读长难句专场）。</p>
     </div>
     <div class="world-grid">${worldsHtml}</div>
   `;
@@ -599,7 +599,7 @@ function renderSceneStep(lesson) {
   mainEl.innerHTML = `
     ${renderLessonHeader()}
     <div class="card">
-      <div class="scene-kicker">第 ${lesson.num} / 40 关 · ${esc(lesson.grammarTag)}</div>
+      <div class="scene-kicker">第 ${lesson.num} / ${ALL_LESSONS.length} 关 · ${esc(lesson.grammarTag)}</div>
       <h1 class="scene-title">${esc(lesson.scene.heading)}</h1>
       <p class="scene-desc">${esc(lesson.scene.desc)}</p>
       <div class="scene-goal-box">🎯 ${esc(lesson.scene.goal)}</div>

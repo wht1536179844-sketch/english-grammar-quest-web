@@ -1,8 +1,9 @@
-// 零基础英语语法闯关中心 —— 8 大世界 · 40 关全量开放
+// 零基础英语语法闯关中心 —— 10 大世界 · 50 关全量开放（含四级阅读长难句专场）
 import { WORLD_1_2_LESSONS } from './lessons/world1_2.js';
 import { WORLD_3_4_LESSONS } from './lessons/world3_4.js';
 import { WORLD_5_6_LESSONS } from './lessons/world5_6.js';
 import { WORLD_7_8_LESSONS } from './lessons/world7_8.js';
+import { WORLD_9_10_CET4_LESSONS } from './lessons/world9_10_cet4.js';
 
 export const MASTERY_LABELS = [
   { label: '未接触', cls: 'mastery-0' },
@@ -17,6 +18,7 @@ export const ALL_LESSONS = [
   ...WORLD_3_4_LESSONS,
   ...WORLD_5_6_LESSONS,
   ...WORLD_7_8_LESSONS,
+  ...WORLD_9_10_CET4_LESSONS,
 ];
 
 export const WORLD_BADGES = [
@@ -28,7 +30,9 @@ export const WORLD_BADGES = [
   { id: 'bw-6', worldId: 'w6', emoji: '🎨', name: '细节修饰家', desc: '掌握第六世界全部 5 关' },
   { id: 'bw-7', worldId: 'w7', emoji: '🔗', name: '连句建筑师', desc: '掌握第七世界全部 5 关' },
   { id: 'bw-8', worldId: 'w8', emoji: '🏔️', name: '长句征服者', desc: '掌握第八世界全部 5 关' },
-  { id: 'bw-all', worldId: 'all', emoji: '👑', name: '语法全通关', desc: '掌握全部 8 世界 40 关！' },
+  { id: 'bw-9', worldId: 'w9', emoji: '🎯', name: '四级阅读破局者', desc: '掌握第九世界全部 5 关' },
+  { id: 'bw-10', worldId: 'w10', emoji: '🔥', name: '长难句终结者', desc: '掌握第十世界全部 5 关' },
+  { id: 'bw-all', worldId: 'all', emoji: '👑', name: '语法全通关', desc: '掌握全部 10 世界 50 关！' },
 ];
 
 export const WORLDS = [
@@ -134,6 +138,32 @@ export const WORLDS = [
       { num: '38', name: '让动作变成一件事', struct: '动名词/不定式', lessonId: 'l-38' },
       { num: '39', name: '事情是被谁做的', struct: '被动语态', lessonId: 'l-39' },
       { num: '40', name: '如果当初就好了', struct: '虚拟语气', lessonId: 'l-40' },
+    ],
+  },
+  {
+    id: 'w9',
+    code: '第九世界 · 四级阅读',
+    title: '四级阅读核心语法',
+    goal: '专攻阅读最容易卡壳的分词定语、状语、进阶从句与被动完成',
+    levels: [
+      { num: '41', name: '分清真谓语与分词定语', struct: '-ing/-ed 后置定语', lessonId: 'l-41' },
+      { num: '42', name: '句首/句尾非谓语状语', struct: 'Faced with / To do', lessonId: 'l-42' },
+      { num: '43', name: '定语从句进阶', struct: ', which / whose', lessonId: 'l-43' },
+      { num: '44', name: '主语与同位语从句', struct: 'It is…that / the fact', lessonId: 'l-44' },
+      { num: '45', name: '被动 + 完成时叠加', struct: 'has been done', lessonId: 'l-45' },
+    ],
+  },
+  {
+    id: 'w10',
+    code: '第十世界 · 四级阅读',
+    title: '四级长难句实战',
+    goal: '跳读插入语、看穿倒装强调与转折陷阱，拆解真题难度长句',
+    levels: [
+      { num: '46', name: '插入语与双逗号跳读', struct: '双逗号插话', lessonId: 'l-46' },
+      { num: '47', name: '强调句与倒装句', struct: 'It is…that / Not only', lessonId: 'l-47' },
+      { num: '48', name: '高频比较与转折陷阱', struct: 'rather than / until', lessonId: 'l-48' },
+      { num: '49', name: '长难句实战（一）', struct: '科技与教育类', lessonId: 'l-49' },
+      { num: '50', name: '长难句实战（二）', struct: '社会与经济类', lessonId: 'l-50' },
     ],
   },
 ];
