@@ -121,6 +121,7 @@ function newExState(ex) {
     // order 题用索引管理，避免重复词冲突
     pickedIndices: [],
     diagChecks: [],
+    showChips: false,
   };
 }
 
@@ -720,7 +721,9 @@ function renderPracticeStep(lesson) {
     const chipsHtml = (ex.chips || []).map((c) => `<span class="hint-chip">${esc(c)}</span>`).join('');
     interactHtml = `
       <input type="text" class="compose-input" id="compose-input" value="${esc(es.inputVal)}" placeholder="在这里用英语写出来…" autocomplete="off" ${locked ? 'disabled' : ''} />
-      <div class="hint-chips">${chipsHtml}</div>
+      ${es.showChips
+        ? `<div class="hint-chips">${chipsHtml}</div>`
+        : `<div style="margin-bottom:14px;"><button type="button" class="text-btn muted-btn" id="toggle-chips-btn" style="padding-left:0;">需要词汇提示？点我看备选词（已打乱顺序）</button></div>`}
     `;
   }
 
@@ -822,6 +825,10 @@ function renderPracticeStep(lesson) {
       if (e.key === 'Enter' && es.inputVal.trim() && !locked) checkExercise(ex, pool);
     });
   }
+  document.getElementById('toggle-chips-btn')?.addEventListener('click', () => {
+    es.showChips = true;
+    render();
+  });
 
   // 排语序点击
   mainEl.querySelectorAll('[data-pick-idx]').forEach((btn) => {
